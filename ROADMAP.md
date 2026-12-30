@@ -24,13 +24,18 @@ flowchart LR
 - **Week 1 — CLI Ergonomics & Docs**
   - Add `--variants` filtering (`fp16`, `int8_tensor`, `int8_channel`, `int4_packed`) to `crushml run` (`Easy`, [#5](https://github.com/yashmehla/crushml-rs/issues/5)).
   - Add `--quiet` and `--no-browser` flags for headless/script runs (`Easy`, [#11](https://github.com/yashmehla/crushml-rs/issues/11)).
+  - Add `--best-only` flag to keep only the winning artifact on disk (`Easy`, [#21](https://github.com/yashmehla/crushml-rs/issues/21)).
+  - Format sizes (`MB`/`GB`) and parameter counts (`M`/`B`) human-readably in CLI and `report.md` (`Easy`, [#22](https://github.com/yashmehla/crushml-rs/issues/22)).
   - Add runnable Rustdoc examples (`cargo test --doc`) and CLI reference table (`Easy`, [#12](https://github.com/yashmehla/crushml-rs/issues/12)).
-- **Week 2 — Checkpoint Inspection & Layer Sensitivity**
+- **Week 2 — Checkpoint Inspection, Metadata & Layer Sensitivity**
+  - Preserve `__metadata__` header entries when writing quantized `.safetensors` files (`Easy`, [#20](https://github.com/yashmehla/crushml-rs/issues/20)).
   - Add `crushml inspect <model.safetensors>` summary command without running full compression (`Medium`, [#13](https://github.com/yashmehla/crushml-rs/issues/13)).
+  - Add `crushml diff <a> <b>` to compare two checkpoints tensor-by-tensor (`Medium`, [#25](https://github.com/yashmehla/crushml-rs/issues/25)).
   - Record per-layer quantization MSE, max absolute difference, and cosine drift in `report.md` and CLI tables (`Medium`, [#4](https://github.com/yashmehla/crushml-rs/issues/4)).
-- **Weeks 3–4 — Standard GGUF Export (`Hard`, [#1](https://github.com/yashmehla/crushml-rs/issues/1))**
-  - Implement a pure-Rust GGUF binary writer supporting `Q8_0` and `Q4_0` block quantization.
-  - Enable `--format safetensors|gguf` so compressed weights run directly in `llama.cpp`, `candle`, and `ollama`.
+- **Weeks 3–4 — FP8, Sharded Checkpoints & GGUF Export**
+  - Support `F8_E4M3` and `F8_E5M2` dtypes in `.safetensors` parser (`Medium`, [#23](https://github.com/yashmehla/crushml-rs/issues/23)).
+  - Support sharded Hugging Face checkpoints via `model.safetensors.index.json` (`Medium`, [#24](https://github.com/yashmehla/crushml-rs/issues/24)).
+  - Implement a pure-Rust GGUF binary writer supporting `Q8_0` and `Q4_0` block quantization (`Hard`, [#1](https://github.com/yashmehla/crushml-rs/issues/1)).
 
 **Month 1 Deliverable (`v0.2.0`):** `crushml` inspects checkpoints, outputs standard `.gguf` weights, and pinpoints sensitive layers.
 
