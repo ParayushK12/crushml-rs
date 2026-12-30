@@ -2,6 +2,8 @@
 
 This document outlines the 12-week technical roadmap for **crushml-rs**, evolving it from its verified `v0.1.1` `.safetensors` core into a full pure-Rust model compression, runtime verification, and edge/browser deployment toolkit.
 
+> **Note for `SWoC27` Contributors:** Only **Month 1** issues are open right now. Month 2 and Month 3 issues are parked and will be reopened once Month 1 ships.
+
 ---
 
 ## Architecture Direction
