@@ -9,3 +9,11 @@ body:
       label: Summary
     validations:
       required: true
+  - type: checkboxes
+    id: pr-intent
+    attributes:
+      label: Pull Request Intent
+      description: Check this box if you plan to submit a PR for this issue yourself. Other contributors will need maintainer assignment to open a PR if checked.
+      options:
+        - label: I want to submit a PR for this issue
+          required: false

@@ -1,0 +1,125 @@
+name: PR Assignment Guard
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize]
+
+permissions:
+  pull-requests: write
+  issues: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check issue assignment and PR claim
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const prUser = pr.user.login;
+            const prUserLower = prUser.toLowerCase();
+
+            // Allow repository owner, admins, mentors, and collaborators with write+ access
+            try {
+              const permRes = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner,
+                repo,
+                username: prUser,
+              });
+              const perm = permRes.data.permission;
+              if (["admin", "maintain", "write"].includes(perm)) {
+                core.info(`Allowing PR #${pr.number} from maintainer/collaborator @${prUser} (${perm}).`);
+                return;
+              }
+            } catch (err) {
+              core.info(`Permission lookup note for @${prUser}: ${err.message}`);
+            }
+
+            const text = `${pr.title || ""}\n${pr.body || ""}`;
+            const issueNumbers = new Set();
+
+            const keywordRe = /\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved|ref|refs|related(?:\s+to)?|for|issue)\s*:?\s*#(\d+)\b/gi;
+            for (const match of text.matchAll(keywordRe)) {
+              issueNumbers.add(Number(match[1]));
+            }
+
+            const relatedSection = text.match(/##\s*Related Issue[\s\S]*?(?=\n##|$)/i);
+            if (relatedSection) {
+              for (const match of relatedSection[0].matchAll(/#(\d+)\b/g)) {
+                issueNumbers.add(Number(match[1]));
+              }
+            }
+
+            if (issueNumbers.size === 0) {
+              core.info("No linked issue found in PR title/body; skipping assignment guard.");
+              return;
+            }
+
+            for (const issueNumber of issueNumbers) {
+              let issue;
+              try {
+                issue = (
+                  await github.rest.issues.get({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                  })
+                ).data;
+              } catch (err) {
+                core.info(`Could not fetch #${issueNumber}: ${err.message}`);
+                continue;
+              }
+
+              if (issue.pull_request) continue;
+
+              const assignees = (issue.assignees || []).map((a) => a.login.toLowerCase());
+              const issueAuthor = issue.user?.login || "";
+              const issueAuthorLower = issueAuthor.toLowerCase();
+              const claimedByAuthor = /-\s*\[[xX]\]\s*I want to submit a PR for this issue/i.test(
+                issue.body || ""
+              );
+
+              if (assignees.length > 0) {
+                if (!assignees.includes(prUserLower)) {
+                  const assignedList = (issue.assignees || []).map((a) => `@${a.login}`).join(", ");
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: pr.number,
+                    body:
+                      `Closing this PR automatically: issue #${issueNumber} is currently assigned to ${assignedList}, not @${prUser}.\n\n` +
+                      `Please ask a maintainer/mentor/admin to assign the issue to you before submitting a PR.`,
+                  });
+                  await github.rest.pulls.update({
+                    owner,
+                    repo,
+                    pull_number: pr.number,
+                    state: "closed",
+                  });
+                  return;
+                }
+                continue;
+              }
+
+              if (claimedByAuthor && prUserLower !== issueAuthorLower) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  body:
+                    `Closing this PR automatically: issue #${issueNumber} was claimed by its author (@${issueAuthor}) via \`I want to submit a PR for this issue\` and is not assigned to @${prUser}.\n\n` +
+                    `Only the issue author (@${issueAuthor}) or someone explicitly assigned by a maintainer/mentor/admin may open a PR for this issue.`,
+                });
+                await github.rest.pulls.update({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  state: "closed",
+                });
+                return;
+              }
+            }
+
+            core.info(`PR #${pr.number} by @${prUser} passed assignment guard.`);
