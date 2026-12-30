@@ -95,6 +95,18 @@ fn main() -> Result<(), String> {
 
 ---
 
+## 3-Month Roadmap (`SWoC27`)
+
+Detailed week-by-week plan in [**ROADMAP.md**](ROADMAP.md):
+
+| Phase | Focus | Key Issues |
+| :--- | :--- | :--- |
+| **Month 1** | Formats, sensitivity & CLI ergonomics (`--variants`, per-tensor MSE, **GGUF** `Q4_0`/`Q8_0`) | [#5](https://github.com/yashmehla/crushml-rs/issues/5) (`Easy`) · [#4](https://github.com/yashmehla/crushml-rs/issues/4) (`Medium`) · [#1](https://github.com/yashmehla/crushml-rs/issues/1) (`Hard`) |
+| **Month 2** | Mixed precision (`--keep-fp16`), CI budget gate (`crushml check`), studio persistence | [#3](https://github.com/yashmehla/crushml-rs/issues/3) (`Easy`) · [#8](https://github.com/yashmehla/crushml-rs/issues/8) (`Medium`) · [#7](https://github.com/yashmehla/crushml-rs/issues/7) (`Medium`) |
+| **Month 3** | Pure-Rust `.onnx` QDQ rewriter, **`PyO3`** Python bindings, interactive studio hover sync | [#6](https://github.com/yashmehla/crushml-rs/issues/6) (`Easy`) · [#9](https://github.com/yashmehla/crushml-rs/issues/9) (`Hard`) · [#10](https://github.com/yashmehla/crushml-rs/issues/10) (`Hard`) |
+
+---
+
 ## Development & Contributing
 
 ```bash
