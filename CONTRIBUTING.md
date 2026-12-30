@@ -8,6 +8,7 @@ This repository participates in **Social Winter of Code (`SWoC27`)**.
 To ensure your contributions count toward points:
 
 - Pick an open issue labeled **`SWoC27`** along with its difficulty (**`Easy`**, **`Medium`**, or **`Hard`**), and comment on the issue before starting.
+- **One active issue at a time:** Contributors may hold only one assigned issue at a time; once that PR is merged, you are welcome to claim another.
 - Every merged PR must carry **`SWoC27`** and one difficulty label (**`Easy`**, **`Medium`**, or **`Hard`**) applied by a maintainer.
 
 ## Raising an Issue
