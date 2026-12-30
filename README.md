@@ -105,9 +105,9 @@ Detailed week-by-week plan in [**ROADMAP.md**](ROADMAP.md):
 
 | Phase | Focus | Key Issues |
 | :--- | :--- | :--- |
-| **Month 1** | Formats, sensitivity & CLI ergonomics (`--variants`, per-tensor MSE, **GGUF** `Q4_0`/`Q8_0`) | [#5](https://github.com/yashmehla/crushml-rs/issues/5) (`Easy`) · [#4](https://github.com/yashmehla/crushml-rs/issues/4) (`Medium`) · [#1](https://github.com/yashmehla/crushml-rs/issues/1) (`Hard`) |
-| **Month 2** | Mixed precision (`--keep-fp16`), CI budget gate (`crushml check`), studio persistence | [#3](https://github.com/yashmehla/crushml-rs/issues/3) (`Easy`) · [#8](https://github.com/yashmehla/crushml-rs/issues/8) (`Medium`) · [#7](https://github.com/yashmehla/crushml-rs/issues/7) (`Medium`) |
-| **Month 3** | Pure-Rust `.onnx` QDQ rewriter, **`PyO3`** Python bindings, interactive studio hover sync | [#6](https://github.com/yashmehla/crushml-rs/issues/6) (`Easy`) · [#9](https://github.com/yashmehla/crushml-rs/issues/9) (`Hard`) · [#10](https://github.com/yashmehla/crushml-rs/issues/10) (`Hard`) |
+| **Month 1** | Formats, inspection, sensitivity & CLI ergonomics (`--variants`, `--quiet`, `inspect`, per-tensor MSE, **GGUF**) | `Easy`: [#5](https://github.com/yashmehla/crushml-rs/issues/5), [#11](https://github.com/yashmehla/crushml-rs/issues/11), [#12](https://github.com/yashmehla/crushml-rs/issues/12) · `Medium`: [#4](https://github.com/yashmehla/crushml-rs/issues/4), [#13](https://github.com/yashmehla/crushml-rs/issues/13) · `Hard`: [#1](https://github.com/yashmehla/crushml-rs/issues/1) |
+| **Month 2** | Calibration (`--calib`), mixed precision (`--keep-fp16`), `criterion`, CI gate (`check`), INT4 clipping | `Easy`: [#3](https://github.com/yashmehla/crushml-rs/issues/3), [#14](https://github.com/yashmehla/crushml-rs/issues/14) · `Medium`: [#7](https://github.com/yashmehla/crushml-rs/issues/7), [#8](https://github.com/yashmehla/crushml-rs/issues/8), [#15](https://github.com/yashmehla/crushml-rs/issues/15) · `Hard`: [#16](https://github.com/yashmehla/crushml-rs/issues/16) |
+| **Month 3** | Studio layer bars, `proptest`, pure-Rust `.onnx` QDQ rewriter, `ort` runtime, **`PyO3`** Python bindings | `Easy`: [#6](https://github.com/yashmehla/crushml-rs/issues/6), [#17](https://github.com/yashmehla/crushml-rs/issues/17) · `Medium`: [#18](https://github.com/yashmehla/crushml-rs/issues/18) · `Hard`: [#9](https://github.com/yashmehla/crushml-rs/issues/9), [#10](https://github.com/yashmehla/crushml-rs/issues/10), [#19](https://github.com/yashmehla/crushml-rs/issues/19) |
 
 ---
 
