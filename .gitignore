@@ -1,0 +1,5 @@
+/target/
+.crushml/
+Cargo.lock
+*.swp
+.DS_Store
