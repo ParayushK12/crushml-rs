@@ -101,8 +101,6 @@ fn main() -> Result<(), String> {
 
 ## 3-Month Roadmap (`SWoC27`)
 
-> **Active now:** Only **Month 1** issues are open for assignment. Month 2 and Month 3 issues will open sequentially as each milestone ships.
-
 Detailed week-by-week plan in [**ROADMAP.md**](ROADMAP.md):
 
 | Phase | Focus | Key Issues |
