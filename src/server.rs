@@ -146,35 +146,49 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       const xMin = xt(minSz), xMax = xt(maxSz), xPad = Math.max((xMax - xMin) * 0.15, 0.12);
       const xLo = xMin - xPad, xHi = xMax + xPad;
       const yVals = vars.map(v => v.cosine_sim);
-      const yLo = Math.max(0, Math.min(...yVals) - 0.03), yHi = Math.min(1.0, Math.max(...yVals) + 0.01);
-      const L=62, R=608, T=28, B=222, W=R-L, H=B-T;
+      const yMinV = Math.min(...yVals), yMaxV = Math.max(...yVals);
+      const ySpread = Math.max(yMaxV - yMinV, 0.001);
+      const yLo = Math.max(0, yMinV - ySpread * 0.30), yHi = yMaxV + ySpread * 0.30;
+      const L=68, R=608, T=30, B=222, W=R-L, H=B-T;
       const toX = s => L + ((xt(s) - xLo) / Math.max(xHi - xLo, 1e-6)) * W;
-      const toY = v => B - ((v - yLo) / Math.max(yHi - yLo, 0.02)) * H;
+      const toY = v => B - ((v - yLo) / Math.max(yHi - yLo, 1e-6)) * H;
       const isLight = document.documentElement.getAttribute('data-mode') === 'light';
       const grid = isLight ? 'rgba(10,8,9,0.08)' : 'rgba(255,255,255,0.08)';
       const axis = isLight ? 'rgba(10,8,9,0.22)' : 'rgba(255,255,255,0.22)';
       const lbl = isLight ? '#2e2428' : '#e6dde1';
       const mut = isLight ? '#6d5e64' : '#8a7e83';
+      const yDigits = (yHi - yLo) < 0.02 ? 4 : 3;
       let out = `<text x="${L}" y="17" fill="${mut}" font-family="JetBrains Mono" font-size="10">cosine_sim vs size_kb${useLog?' (log10)':''}</text>`;
       for (let i=0;i<=4;i++) {
         const py = B - (i/4)*H, yv = yLo + (i/4)*(yHi-yLo);
-        out += `<line x1="${L}" y1="${py}" x2="${R}" y2="${py}" stroke="${grid}" stroke-dasharray="2 3" />`;
-        out += `<text x="${L-8}" y="${py+3.5}" text-anchor="end" fill="${mut}" font-family="JetBrains Mono" font-size="10">${yv.toFixed(3)}</text>`;
+        out += `<line x1="${L}" y1="${py.toFixed(1)}" x2="${R}" y2="${py.toFixed(1)}" stroke="${grid}" stroke-dasharray="2 3" />`;
+        out += `<text x="${L-8}" y="${(py+3.5).toFixed(1)}" text-anchor="end" fill="${mut}" font-family="JetBrains Mono" font-size="10">${yv.toFixed(yDigits)}</text>`;
       }
       for (let i=0;i<=3;i++) {
         const px = L + (i/3)*W, xr = xLo + (i/3)*(xHi-xLo), kb = useLog ? Math.pow(10, xr) : xr;
-        out += `<line x1="${px}" y1="${T}" x2="${px}" y2="${B}" stroke="${grid}" stroke-dasharray="2 3" />`;
-        out += `<text x="${px}" y="${B+16}" text-anchor="middle" fill="${mut}" font-family="JetBrains Mono" font-size="10">${kb>=100?Math.round(kb):kb.toFixed(1)}KB</text>`;
+        out += `<line x1="${px.toFixed(1)}" y1="${T}" x2="${px.toFixed(1)}" y2="${B}" stroke="${grid}" stroke-dasharray="2 3" />`;
+        out += `<text x="${px.toFixed(1)}" y="${B+16}" text-anchor="middle" fill="${mut}" font-family="JetBrains Mono" font-size="10">${kb>=100?Math.round(kb):kb.toFixed(1)}KB</text>`;
       }
       out += `<line x1="${L}" y1="${T}" x2="${L}" y2="${B}" stroke="${axis}" /><line x1="${L}" y1="${B}" x2="${R}" y2="${B}" stroke="${axis}" />`;
       const pts = vars.map((v,idx)=>({v,idx,x:toX(Math.max(v.size_kb,0.01)),y:toY(v.cosine_sim)})).sort((a,b)=>a.x-b.x);
       out += `<polyline fill="none" stroke="rgba(225,29,72,0.45)" stroke-width="1.8" points="${pts.map(p=>`${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}" />`;
-      pts.forEach((p, i) => {
-        const end = p.x > (R - 125), dy = (i % 2 === 0 ? -18 : 22), lx = end ? p.x - 10 : p.x + 10, ly = Math.max(T+12, Math.min(B-8, p.y + dy));
+      const placed = [];
+      const offsets = [22, -18, 40, -36, 58, -54];
+      pts.forEach(p => {
+        const end = p.x > (R - 140), lx = end ? p.x - 10 : p.x + 10;
+        let chosenDy = offsets[0];
+        for (const dy of offsets) {
+          const candY = p.y + dy;
+          if (candY < T + 12 || candY > B - 8) continue;
+          if (!placed.some(q => Math.abs(q.x - lx) < 145 && Math.abs(q.y - candY) < 17)) { chosenDy = dy; break; }
+        }
+        const ly = Math.max(T+12, Math.min(B-8, p.y + chosenDy));
+        placed.push({ x: lx, y: ly });
         const isRec = p.v.variant === DATA.recommended_variant, fill = isRec ? '#e11d48' : (isLight ? '#0a0809' : '#ffffff');
-        out += `<line x1="${p.x}" y1="${p.y}" x2="${lx}" y2="${ly-3}" stroke="${axis}" />`;
-        out += `<circle cx="${p.x}" cy="${p.y}" r="5.5" fill="${fill}" onmouseenter="document.getElementById('pareto-info').textContent='${p.v.variant} · ${p.v.size_kb}KB · cos=${p.v.cosine_sim}'" />`;
-        out += `<text x="${lx}" y="${ly}" text-anchor="${end?'end':'start'}" fill="${lbl}" font-family="JetBrains Mono" font-size="10.5">${p.v.variant} (${p.v.size_kb}KB)</text>`;
+        const halo = isRec ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="10" fill="rgba(225,29,72,0.2)" />` : '';
+        out += `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${lx.toFixed(1)}" y2="${(ly-3).toFixed(1)}" stroke="${axis}" />`;
+        out += `${halo}<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5.5" fill="${fill}" stroke="${isLight?'#ffffff':'#0e0c0d'}" stroke-width="1.5" onmouseenter="document.getElementById('pareto-info').textContent='${p.v.variant} · ${p.v.size_kb}KB · cos=${p.v.cosine_sim}'" />`;
+        out += `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${end?'end':'start'}" fill="${lbl}" font-family="JetBrains Mono" font-size="10.5" font-weight="${isRec?'600':'400'}">${p.v.variant} (${p.v.size_kb}KB)</text>`;
       });
       svg.innerHTML = out;
     }

@@ -13,6 +13,10 @@ Sweep `FP32` → `FP16` → `INT8` (per-tensor & per-channel) → packed `INT4` 
 
 </div>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/yashmehla/crushml-rs/main/docs/studio.jpg" alt="crushml-rs Quantization Studio" width="100%" />
+</p>
+
 ---
 
 ## Why `crushml` in Rust?
