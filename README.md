@@ -40,6 +40,22 @@ cargo install --path .
 
 ---
 
+## Real-World Benchmark (`sentence-transformers/all-MiniLM-L6-v2`)
+
+Tested on [`all-MiniLM-L6-v2/model.safetensors`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) (**104 tensors, 22,713,728 parameters**, preserving `I64` `embeddings.position_ids` verbatim; full 5-variant sweep + disk writes completed in ~10.2s):
+
+| Variant | DType | Size (KB) | Saved | Cosine Sim | Dequant p50 (ms) |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `fp32_baseline` | `F32` | 88,738.63 | 0.0% | 1.000000 | 22.66 |
+| `fp16` | `F16` | 44,376.87 | 50.0% | 1.000000 | 93.21 |
+| `int8_tensor` | `I8` | 22,207.54 | 75.0% | 0.996826 | 21.95 |
+| `int8_channel` | `I8` | 22,411.21 | 74.7% | **0.999962** | 23.06 |
+| **`int4_packed`** | `I4_PACKED` | **13,889.26** | **84.3%** | 0.995167 | **12.30** |
+
+> `int4_packed` shrinks `all-MiniLM-L6-v2` **6.39x** (`88.7 MB` -> `13.9 MB`), while `int8_channel` cuts size by **74.7%** at **0.999962** cosine similarity.
+
+---
+
 ## Quick Start
 
 ```bash

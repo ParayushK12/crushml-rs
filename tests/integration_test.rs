@@ -7,7 +7,7 @@ use crushml::quantize::{
     cosine_similarity, dequantize_fp16_bytes, dequantize_int4_packed, dequantize_int8,
     quantize_fp16_bytes, quantize_int4_packed, quantize_int8_symmetric,
 };
-use crushml::safetensors::{read_safetensors, write_safetensors, TensorData};
+use crushml::safetensors::{read_safetensors, write_safetensors, DType, TensorData};
 
 struct TempDir(PathBuf);
 
@@ -69,6 +69,40 @@ fn test_safetensors_read_write_roundtrip() {
     assert_eq!(parsed[0].shape, vec![2, 4]);
     let vals = parsed[0].to_f32().unwrap();
     assert!((vals[2] - 3.5).abs() < 1e-6);
+}
+
+#[test]
+fn test_preserves_i64_tensors_like_huggingface_position_ids() {
+    let dir = tempfile_or_temp("crushml_i64");
+    let model_path = dir.path().join("hf.safetensors");
+    let weights = TensorData::from_f32("proj.weight", vec![4, 8], &[0.1; 32]);
+    let pos_ids = TensorData {
+        name: "embeddings.position_ids".into(),
+        dtype: DType::I64,
+        shape: vec![1, 4],
+        raw: [0_i64, 1, 2, 3]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect(),
+    };
+    write_safetensors(&model_path, &[weights, pos_ids], None).unwrap();
+
+    let out_dir = dir.path().join("out");
+    let res = run_crush(&CrushConfig {
+        model_path: Some(model_path),
+        output_dir: out_dir,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(res.tensor_count, 2);
+    let compressed = read_safetensors(Path::new(&res.best_artifact_path)).unwrap();
+    assert!(compressed
+        .iter()
+        .any(|t| t.name == "embeddings.position_ids" && t.dtype == DType::I64));
+}
+
+fn tempfile_or_temp(prefix: &str) -> TempDir {
+    TempDir::new(prefix)
 }
 
 #[test]

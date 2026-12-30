@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1] - 2026-12-30
+
+### Fixed & Improved
+- Support and preserve non-float `.safetensors` dtypes (`I64`, `I32`, `I16`, `U64`, `U32`, `U16`, `BOOL`, `F64`) such as Hugging Face `embeddings.position_ids`.
+- Parallelize `INT8` and packed `INT4` quantization passes with `rayon` and measure real parallel dequantization latency (`p50`/`p95`).
+- Verified against `sentence-transformers/all-MiniLM-L6-v2` (22.7M params, 86.7 MB -> 13.6 MB packed INT4).
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
