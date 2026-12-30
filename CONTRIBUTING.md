@@ -8,8 +8,18 @@ This repository participates in **Social Winter of Code (`SWoC27`)**.
 To ensure your contributions count toward points:
 
 - Pick an open issue labeled **`SWoC27`** along with its difficulty (**`Easy`**, **`Medium`**, or **`Hard`**), and comment on the issue to be assigned before starting.
-- If you open a new issue and check **`I want to submit a PR for this issue`**, our PR guard workflow reserves PRs on that issue for you (unless a maintainer/mentor/admin assigns it to someone else). PRs opened by unassigned users on claimed or assigned issues are automatically closed.
 - Every merged PR must carry **`SWoC27`** and one difficulty label (**`Easy`**, **`Medium`**, or **`Hard`**) added by maintainers.
+
+## Raising a New Issue & Claiming a PR
+
+1. **Search first:** Check [open issues](https://github.com/yashmehla/crushml-rs/issues) and [ROADMAP.md](ROADMAP.md) to avoid duplicates.
+2. **Use an issue template:** Open a new issue using either [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) or [Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml) and fill out the steps/summary clearly.
+3. **Optional — Claim the PR (`Pull Request Intent`):** At the bottom of the issue form, you will see:
+   - `[ ] I want to submit a PR for this issue`
+   - **If you check this box (`[x]`):** Your issue is reserved for you until a maintainer/mentor/admin assigns it elsewhere. If another contributor opens a PR referencing that issue without being assigned, [PR Assignment Guard](.github/workflows/pr-guard.yml) will automatically close their PR.
+   - **If you leave it unchecked (`[ ]`):** The issue remains open for any contributor to request assignment or submit a PR.
+4. **Explicit assignment takes precedence:** Once an issue is assigned by a maintainer/mentor/admin, only the assignee(s) (or repository maintainers/collaborators) can open a PR for it—any other PR will be automatically closed.
+5. **Link your issue in your PR:** Always include `Closes #<issue-number>` (or `Fixes #<issue-number>`) in your PR description using [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md).
 
 ## Local Setup
 
