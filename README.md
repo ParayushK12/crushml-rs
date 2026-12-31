@@ -19,8 +19,7 @@ Sweep `FP32` → `FP16` → `INT8` (per-tensor & per-channel) → packed `INT4` 
 </p>
 
 > [!TIP]
-> **New to Open Source or `SWoC27`? Start with [#51 (Onboarding Task - No Code Needed)](https://github.com/yashmehla/crushml-rs/issues/51).**
-> Star the repository, run `crushml run --demo --ui`, and open a PR (`Ref #51`) with two screenshots and `contributors/<your-github-username>.md` to earn your first `SWoC27` (`Easy`) contribution.
+> **New to Open Source or `SWoC27`?** Check out [#51 (First-Time Onboarding - No Code Needed)](https://github.com/yashmehla/crushml-rs/issues/51): run `crushml run --demo --ui` locally and open a PR (`Ref #51`) with two screenshots and `contributors/<your-github-username>.md` to earn your first `SWoC27` (`Easy`) contribution, or jump straight into any open issue below.
 
 ---
 

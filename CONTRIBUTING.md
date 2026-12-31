@@ -7,10 +7,11 @@ Thank you for considering contributing to **crushml**!
 This repository participates in **Social Winter of Code (`SWoC27`)**.  
 To ensure your contributions count toward points:
 
-- **First-time onboarding (No Code Required):** Start with [#51](https://github.com/yashmehla/crushml-rs/issues/51) (star the repo, run `crushml run --demo --ui`, and submit a PR with two screenshots and `contributors/<your-github-username>.md`).
 - Pick an open issue labeled **`SWoC27`** along with its difficulty (**`Easy`**, **`Medium`**, or **`Hard`**), and comment on the issue before starting.
 - **One active issue at a time:** Contributors may hold only one assigned issue at a time; once that PR is merged, you are welcome to claim another.
 - Every merged PR must carry **`SWoC27`** and one difficulty label (**`Easy`**, **`Medium`**, or **`Hard`**) applied by a maintainer.
+
+> **First-time onboarding (No Code Required):** Want a quick way to verify your local setup first? Try [#51](https://github.com/yashmehla/crushml-rs/issues/51) (run `crushml run --demo --ui` and submit a `Ref #51` PR with two screenshots and `contributors/<your-github-username>.md`; no assignment needed, and it does not count against your one-active-issue limit).
 
 ## Raising an Issue
 
