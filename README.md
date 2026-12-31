@@ -18,6 +18,10 @@ Sweep `FP32` → `FP16` → `INT8` (per-tensor & per-channel) → packed `INT4` 
   <img src="https://raw.githubusercontent.com/yashmehla/crushml-rs/main/docs/studio.jpg" alt="crushml-rs Quantization Studio" width="100%" />
 </p>
 
+> [!TIP]
+> **New to Open Source or `SWoC27`? Start with [#51 (Onboarding Task - No Code Needed)](https://github.com/yashmehla/crushml-rs/issues/51).**
+> Star the repository, run `crushml run --demo --ui`, and open a PR (`Ref #51`) with two screenshots and `contributors/<your-github-username>.md` to earn your first `SWoC27` (`Easy`) contribution.
+
 ---
 
 ## Why `crushml` in Rust?
@@ -106,7 +110,7 @@ Detailed week-by-week plan in [**ROADMAP.md**](ROADMAP.md):
 
 | Phase | Focus | Key Issues |
 | :--- | :--- | :--- |
-| **Month 1** | Formats, inspection, sensitivity, sharding, FP8 & CLI (`--variants`, `--best-only`, `inspect`, `diff`, **GGUF**) | `Easy`: [#5](https://github.com/yashmehla/crushml-rs/issues/5), [#11](https://github.com/yashmehla/crushml-rs/issues/11), [#12](https://github.com/yashmehla/crushml-rs/issues/12), [#20](https://github.com/yashmehla/crushml-rs/issues/20), [#21](https://github.com/yashmehla/crushml-rs/issues/21), [#22](https://github.com/yashmehla/crushml-rs/issues/22) · `Medium`: [#4](https://github.com/yashmehla/crushml-rs/issues/4), [#13](https://github.com/yashmehla/crushml-rs/issues/13), [#23](https://github.com/yashmehla/crushml-rs/issues/23), [#24](https://github.com/yashmehla/crushml-rs/issues/24), [#25](https://github.com/yashmehla/crushml-rs/issues/25) · `Hard`: [#1](https://github.com/yashmehla/crushml-rs/issues/1) |
+| **Month 1** | Formats, inspection, sensitivity, sharding, FP8 & CLI (`--variants`, `--best-only`, `inspect`, `diff`, **GGUF**) | `Easy`: [#51](https://github.com/yashmehla/crushml-rs/issues/51), [#5](https://github.com/yashmehla/crushml-rs/issues/5), [#11](https://github.com/yashmehla/crushml-rs/issues/11), [#12](https://github.com/yashmehla/crushml-rs/issues/12), [#20](https://github.com/yashmehla/crushml-rs/issues/20), [#21](https://github.com/yashmehla/crushml-rs/issues/21), [#22](https://github.com/yashmehla/crushml-rs/issues/22) · `Medium`: [#4](https://github.com/yashmehla/crushml-rs/issues/4), [#13](https://github.com/yashmehla/crushml-rs/issues/13), [#23](https://github.com/yashmehla/crushml-rs/issues/23), [#24](https://github.com/yashmehla/crushml-rs/issues/24), [#25](https://github.com/yashmehla/crushml-rs/issues/25) · `Hard`: [#1](https://github.com/yashmehla/crushml-rs/issues/1) |
 | **Month 2** | Calibration (`--calib`), mixed precision (`--keep-fp16`), `criterion`, CI gate (`check`), INT4 clipping | `Easy`: [#3](https://github.com/yashmehla/crushml-rs/issues/3), [#14](https://github.com/yashmehla/crushml-rs/issues/14) · `Medium`: [#7](https://github.com/yashmehla/crushml-rs/issues/7), [#8](https://github.com/yashmehla/crushml-rs/issues/8), [#15](https://github.com/yashmehla/crushml-rs/issues/15) · `Hard`: [#16](https://github.com/yashmehla/crushml-rs/issues/16) |
 | **Month 3** | Studio layer bars, `proptest`, pure-Rust `.onnx` QDQ rewriter, `ort` runtime, **`PyO3`** Python bindings | `Easy`: [#6](https://github.com/yashmehla/crushml-rs/issues/6), [#17](https://github.com/yashmehla/crushml-rs/issues/17) · `Medium`: [#18](https://github.com/yashmehla/crushml-rs/issues/18) · `Hard`: [#9](https://github.com/yashmehla/crushml-rs/issues/9), [#10](https://github.com/yashmehla/crushml-rs/issues/10), [#19](https://github.com/yashmehla/crushml-rs/issues/19) |
 
