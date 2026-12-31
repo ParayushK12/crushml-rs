@@ -10,6 +10,7 @@ Sweep `FP32` → `FP16` → `INT8` (per-tensor & per-channel) → packed `INT4` 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Good First Issues](https://img.shields.io/github/issues/yashmehla/crushml-rs/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/yashmehla/crushml-rs/labels/good%20first%20issue)
 [![SWoC27](https://img.shields.io/github/issues/yashmehla/crushml-rs/SWoC27?label=SWoC27&color=9f1239)](https://github.com/yashmehla/crushml-rs/labels/SWoC27)
+[![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/ktxS69BRRW)
 
 </div>
 
@@ -119,7 +120,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and our open [`SWoC27`](https://github.com/yashmehla/crushml-rs/labels/SWoC27) issues ([`Easy`](https://github.com/yashmehla/crushml-rs/labels/Easy) · [`Medium`](https://github.com/yashmehla/crushml-rs/labels/Medium) · [`Hard`](https://github.com/yashmehla/crushml-rs/labels/Hard)).
+See [CONTRIBUTING.md](CONTRIBUTING.md), join our [Discord community](https://discord.com/invite/ktxS69BRRW), and check our open [`SWoC27`](https://github.com/yashmehla/crushml-rs/labels/SWoC27) issues ([`Easy`](https://github.com/yashmehla/crushml-rs/labels/Easy) · [`Medium`](https://github.com/yashmehla/crushml-rs/labels/Medium) · [`Hard`](https://github.com/yashmehla/crushml-rs/labels/Hard)).
 
 ---
 
