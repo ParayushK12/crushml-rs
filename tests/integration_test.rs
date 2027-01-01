@@ -795,6 +795,7 @@ fn test_run_crush_normalizes_relative_dot_paths_in_results_json() {
     use std::path::Component;
 
     let dir = TempDir::new("crushml_norm_paths");
+    fs::create_dir_all(dir.path().join("sub")).unwrap();
     let dot_out = dir.path().join("sub").join("..").join(".").join("out");
     let model_path = dir.path().join("model.safetensors");
     let weights = TensorData::from_f32("proj.weight", vec![4, 8], &[0.1; 32]);
