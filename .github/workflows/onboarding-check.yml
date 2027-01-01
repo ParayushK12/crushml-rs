@@ -64,6 +64,9 @@ jobs:
             const hasContributorFile = files.some(
               (f) => f.filename.toLowerCase() === expectedPath.toLowerCase()
             );
+            const extraFiles = files.filter(
+              (f) => f.filename.toLowerCase() !== expectedPath.toLowerCase()
+            );
 
             const body = pr.body || "";
             const imageMatches = new Set();
@@ -80,6 +83,11 @@ jobs:
             const missing = [];
             if (!hasContributorFile) {
               missing.push(`Add \`${expectedPath}\` (currently missing from the PR diff).`);
+            }
+            if (extraFiles.length > 0) {
+              missing.push(
+                `Remove out-of-scope file changes (${extraFiles.map((f) => `\`${f.filename}\``).join(", ")}); \`Ref #51\` PRs should only add \`${expectedPath}\`.`
+              );
             }
             if (imageMatches.size < 2) {
               missing.push(

@@ -170,7 +170,33 @@ jobs:
               }
             }
 
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+
+            const sensitivePaths = [
+              /^\.github\//i,
+              /^Cargo\.(toml|lock)$/i,
+              /^Dockerfile$/i,
+              /^\.dockerignore$/i,
+              /^LICENSE/i,
+              /^build\.rs$/i,
+            ];
+            const flaggedFiles = files.filter((f) => {
+              if (sensitivePaths.some((re) => re.test(f.filename))) return true;
+              if (f.filename.endsWith(".rs") && /^\+.*\bunsafe\b/m.test(f.patch || "")) {
+                return true;
+              }
+              return false;
+            });
+
             const existingLabels = new Set((pr.labels || []).map((l) => l.name));
+            if (flaggedFiles.length > 0) {
+              labelsToCopy.add("needs-maintainer-review");
+            }
             const missingLabels = [...labelsToCopy].filter((l) => !existingLabels.has(l));
             if (missingLabels.length > 0) {
               await github.rest.issues.addLabels({
@@ -181,4 +207,9 @@ jobs:
               });
             }
 
-            core.info(`PR #${pr.number} by @${prUser} passed assignment guard.`);
+            core.info(
+              `PR #${pr.number} by @${prUser} passed assignment guard` +
+                (flaggedFiles.length > 0
+                  ? ` (flagged ${flaggedFiles.length} sensitive file(s)).`
+                  : ".")
+            );
