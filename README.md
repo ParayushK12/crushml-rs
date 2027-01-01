@@ -126,6 +126,7 @@ status or a reason. A zero norm leaves only cosine similarity undefined.
 | run | `--max-drop <NUMBER>` | Set the largest cosine similarity drop allowed when choosing a winner (default `0.015`). |
 | run | `--demo` | Benchmark the built-in model. |
 | run | `-j`, `--threads <N>` | Use a dedicated Rayon pool with N workers (N ≥ 1) for the SafeTensors sweep. |
+| run | `--mmap` | Read the input `.safetensors` file or sharded checkpoint via memory mapping (`memmap2`). Cannot be combined with `--demo` or `--format gguf`. |
 | info, run | `--json` | Print machine-readable JSON to standard output. |
 | run | `--ui` | Launch the studio after compression. |
 | run, ui | `--port <PORT>` | Set the studio port (default `8586`). On `run`, use with `--ui`. |
@@ -144,6 +145,30 @@ The actual number of workers is printed in the text summary and recorded as
 without this field still load; their thread count is unknown.
 The flag is not supported with
 `--format gguf`, which exports sequentially.
+
+### Memory-mapped reading (`--mmap`)
+
+By default, `crushml run` uses the streaming `SafetensorsReader` (`File` seek/read),
+which reads one tensor at a time without mapping the input file. Passing `--mmap`
+switches to a read-only `memmap2` mapping on supported platforms (Windows, Linux,
+and macOS) and borrows tensor slices directly to avoid intermediate raw-byte heap
+copies. `--mmap` works for single `.safetensors` files and sharded checkpoints,
+and is rejected when combined with `--demo` or `--format gguf`.
+
+> **Safety requirement:** File-backed memory mappings are `unsafe` in Rust because
+> concurrent external modification or truncation of the input file (or any shard)
+> while `crushml` runs causes undefined behavior (`SIGBUS` on Unix or a page-error
+> exception on Windows). Use `--mmap` only on stable, read-only local files; use
+> the default streaming reader if the files may change concurrently.
+
+Because `run_crush` already streams tensors one at a time, `--mmap` does not
+replace full-file heap loading — it mainly avoids per-tensor `seek`/`read_exact`
+calls and raw `Vec<u8>` copies. Mapped file pages still reserve virtual address
+space and count toward resident working set / RSS when faulted in, and on Windows
+an active mapping prevents deleting or renaming the file until the command exits.
+Library callers opting into memory mapping must use the explicitly `unsafe`
+`SafetensorsReader::open_mmap`, `CheckpointReader::open_mmap`, or
+`crushml::run_crush_mmap` entry points.
 
 ## Sharded checkpoints
 

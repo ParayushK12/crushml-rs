@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,7 +14,9 @@ use crate::quantize::{
     dequantize_fp16_bytes, dequantize_int4_packed, dequantize_int8, max_abs_diff,
     quantize_fp16_bytes, quantize_int4_packed, quantize_int8_symmetric,
 };
-use crate::safetensors::{CheckpointReader, DType, SafetensorsWriter, TensorData, TensorInfo};
+use crate::safetensors::{
+    decode_f32, CheckpointReader, DType, SafetensorsWriter, TensorData, TensorInfo,
+};
 
 /// Configuration for a `crushml` quantization sweep.
 #[derive(Debug, Clone)]
@@ -120,10 +123,20 @@ impl TensorSource {
         }
     }
 
-    fn read(&mut self, index: usize) -> Result<TensorData, String> {
+    fn with_tensor_bytes<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&TensorInfo, &[u8]) -> Result<R, String>,
+    ) -> Result<R, String> {
         match self {
-            TensorSource::File(reader) => reader.read(index),
-            TensorSource::Memory(tensors) => Ok(tensors[index].clone()),
+            TensorSource::File(reader) => reader.with_tensor_bytes(index, f),
+            TensorSource::Memory(tensors) => {
+                let t = tensors
+                    .get(index)
+                    .ok_or_else(|| format!("Tensor index {index} out of bounds"))?;
+                let info = TensorInfo::new(&t.name, t.dtype.clone(), t.shape.clone(), t.raw.len());
+                f(&info, &t.raw)
+            }
         }
     }
 }
@@ -453,14 +466,41 @@ fn baseline_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Execute the Rust quantization & benchmarking sweep.
-pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
-    let run_id = make_run_id();
-    let run_dir = config.output_dir.join(&run_id);
-    fs::create_dir_all(&run_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
-    let run_dir = normalize_path(&run_dir);
+fn create_run_dir(output_dir: &Path) -> Result<(String, PathBuf), String> {
+    fs::create_dir_all(output_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
+    let base = make_run_id();
+    for suffix in 0u32..10_000 {
+        let run_id = if suffix == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{suffix}")
+        };
+        let candidate = output_dir.join(&run_id);
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok((run_id, candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot create output dir: {e}")),
+        }
+    }
+    Err(format!(
+        "Cannot create unique run directory under {}",
+        output_dir.display()
+    ))
+}
 
-    let (source_label, baseline_model_path, mut source) = if config.demo {
+fn write_new_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    file.write_all(contents.as_ref())
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
+/// Execute the Rust quantization & benchmarking sweep using the default streaming reader.
+pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
+    let (source_label, baseline_model_path, source) = if config.demo {
         (
             "demo_mlp_safetensors (64-256-128-8)".to_string(),
             None,
@@ -478,6 +518,45 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
             TensorSource::File(reader),
         )
     };
+    run_crush_with_source(config, source_label, baseline_model_path, source)
+}
+
+/// Execute the Rust quantization & benchmarking sweep using a memory-mapped input reader.
+///
+/// Returns an error if `config.demo` is `true` because the demo model is generated in memory.
+///
+/// # Safety
+///
+/// The caller must ensure that the input file at `config.model_path` is not modified or
+/// truncated by any process for the duration of this call (see [`SafetensorsReader::open_mmap`]).
+pub unsafe fn run_crush_mmap(config: &CrushConfig) -> Result<CrushResult, String> {
+    if config.demo {
+        return Err("--mmap cannot be used with --demo".into());
+    }
+    let p = config
+        .model_path
+        .as_ref()
+        .ok_or_else(|| "Provide a .safetensors path or pass --demo".to_string())?;
+    // SAFETY: Caller upholds the `run_crush_mmap` contract that the backing file (or
+    // every shard referenced by a sharded index) is not modified or truncated while
+    // the reader remains alive inside this function.
+    let reader = unsafe { CheckpointReader::open_mmap(p)? };
+    run_crush_with_source(
+        config,
+        normalize_path(p).display().to_string(),
+        Some(baseline_path(reader.path())),
+        TensorSource::File(reader),
+    )
+}
+
+fn run_crush_with_source(
+    config: &CrushConfig,
+    source_label: String,
+    baseline_model_path: Option<PathBuf>,
+    mut source: TensorSource,
+) -> Result<CrushResult, String> {
+    let (run_id, run_dir) = create_run_dir(&config.output_dir)?;
+    let run_dir = normalize_path(&run_dir);
 
     let infos = source.infos();
     if infos.is_empty() {
@@ -535,7 +614,7 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
             "crushml_version".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
         );
-        writers.push(Some(SafetensorsWriter::create(
+        writers.push(Some(SafetensorsWriter::create_new(
             path,
             &declared,
             Some(metadata),
@@ -565,10 +644,15 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
 
     // One tensor at a time: load it, quantize it, write it, then drop it.
     for &index in &floats {
-        let input = source.read(index)?;
-        let values = input.to_f32()?;
-        let shape = &input.shape;
-        let name = &input.name;
+        let (values, shape, name) = source.with_tensor_bytes(index, |info, raw| {
+            Ok((
+                decode_f32(&info.dtype, &info.name, raw)?,
+                info.shape.clone(),
+                info.name.clone(),
+            ))
+        })?;
+        let shape = &shape;
+        let name = &name;
 
         // FP32 (only written to disk in demo mode)
         if let Some(writer) = writers[FP32].as_mut() {
@@ -664,16 +748,22 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
 
     // Non-float tensors are copied unchanged into every output.
     for &index in &passthrough {
-        let tensor = source.read(index)?;
-        for writer in writers.iter_mut().flatten() {
-            writer.push(&tensor.raw)?;
-        }
+        source.with_tensor_bytes(index, |_info, raw| {
+            for writer in writers.iter_mut().flatten() {
+                writer.push(raw)?;
+            }
+            Ok(())
+        })?;
     }
+    // Read baseline size and release the input handle (and any memory mapping)
+    // before finalizing outputs or writing snippet/report/results files.
+    let baseline_size_bytes = source.size_bytes()?;
+    drop(source);
     let sizes = writers
         .into_iter()
         .map(|writer| match writer {
             Some(w) => w.finish(),
-            None => source.size_bytes(),
+            None => Ok(baseline_size_bytes),
         })
         .collect::<Result<Vec<u64>, String>>()?;
 
@@ -769,16 +859,14 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
 
     let rs_path = run_dir.join("infer.rs");
     let ts_path = run_dir.join("infer.ts");
-    fs::write(
+    write_new_file(
         &rs_path,
         generate_rust_snippet(best_filename, &best.variant),
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(
+    )?;
+    write_new_file(
         &ts_path,
         generate_ts_web_snippet(best_filename, &[1, in_dim]),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
 
     let ratio = round2(baseline_kb / best.size_kb.max(1e-6));
     let results_path = run_dir.join("results.json");
@@ -806,7 +894,7 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
     };
 
     let json_text = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
-    fs::write(&results_path, json_text).map_err(|e| e.to_string())?;
+    write_new_file(&results_path, json_text)?;
 
     let mut md = vec![
         format!("# crushml Compression Report ({})", result.run_id),
@@ -844,7 +932,7 @@ pub fn run_crush(config: &CrushConfig) -> Result<CrushResult, String> {
             v.p50_ms
         ));
     }
-    fs::write(&report_path, md.join("\n")).map_err(|e| e.to_string())?;
+    write_new_file(&report_path, md.join("\n"))?;
 
     Ok(result)
 }
@@ -936,8 +1024,13 @@ pub fn run_gguf_export(config: &CrushConfig) -> Result<GgufExportResult, String>
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes_kb, format_params, lexical_normalize, normalize_path};
+    use super::{
+        create_run_dir, format_bytes_kb, format_params, lexical_normalize, normalize_path,
+        write_new_file,
+    };
+    use std::fs;
     use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn test_format_bytes_kb() {
@@ -975,5 +1068,33 @@ mod tests {
             c,
             std::path::Component::CurDir | std::path::Component::ParentDir
         )));
+    }
+
+    #[test]
+    fn test_create_run_dir_and_write_new_file_avoid_collisions() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("crushml_unique_out_{}_{nanos}", std::process::id()));
+
+        let (id1, p1) = create_run_dir(&dir).unwrap();
+        let (id2, p2) = create_run_dir(&dir).unwrap();
+        assert_ne!(id1, id2);
+        assert_ne!(p1, p2);
+        assert!(p1.is_dir());
+        assert!(p2.is_dir());
+
+        let file = p1.join("results.json");
+        let link = p1.join("results_link.json");
+        write_new_file(&file, b"first").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+
+        assert!(write_new_file(&file, b"second").is_err());
+        assert!(write_new_file(&link, b"second").is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"first");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
