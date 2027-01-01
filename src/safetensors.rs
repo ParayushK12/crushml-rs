@@ -189,11 +189,17 @@ fn parse_header_len(len_bytes: [u8; 8], file_len: u64) -> Result<(usize, u64), S
     Ok((header_len_usize, header_end))
 }
 
+struct ParsedHeader {
+    tensors: Vec<TensorInfo>,
+    metadata: BTreeMap<String, String>,
+    offsets: Vec<u64>,
+}
+
 fn parse_header_entries(
     header: &[u8],
     header_end: u64,
     file_len: u64,
-) -> Result<(Vec<TensorInfo>, BTreeMap<String, String>, Vec<u64>), String> {
+) -> Result<ParsedHeader, String> {
     let header_str = std::str::from_utf8(header)
         .map_err(|e| format!("Invalid UTF-8 safetensors header: {e}"))?;
     let raw_map: BTreeMap<String, serde_json::Value> =
@@ -241,7 +247,11 @@ fn parse_header_entries(
         offsets.push(abs_offset);
         tensors.push(TensorInfo::new(name, dtype, entry.shape, byte_len));
     }
-    Ok((tensors, metadata, offsets))
+    Ok(ParsedHeader {
+        tensors,
+        metadata,
+        offsets,
+    })
 }
 
 /// A `.safetensors` file whose header is parsed and whose tensors are read one at a time.
@@ -274,13 +284,13 @@ impl SafetensorsReader {
 
         let mut header = vec![0u8; header_len];
         file.read_exact(&mut header).map_err(fail)?;
-        let (tensors, metadata, offsets) = parse_header_entries(&header, header_end, file_len)?;
+        let parsed = parse_header_entries(&header, header_end, file_len)?;
         Ok(Self {
             backend: ReaderBackend::File(file),
             path: path.to_path_buf(),
-            tensors,
-            metadata,
-            offsets,
+            tensors: parsed.tensors,
+            metadata: parsed.metadata,
+            offsets: parsed.offsets,
         })
     }
 
@@ -319,13 +329,13 @@ impl SafetensorsReader {
         let header = mmap
             .get(8..header_end_usize)
             .ok_or_else(|| "Invalid safetensors file: truncated header".to_string())?;
-        let (tensors, metadata, offsets) = parse_header_entries(header, header_end, mapped_len)?;
+        let parsed = parse_header_entries(header, header_end, mapped_len)?;
         Ok(Self {
             backend: ReaderBackend::Mmap(mmap),
             path: path.to_path_buf(),
-            tensors,
-            metadata,
-            offsets,
+            tensors: parsed.tensors,
+            metadata: parsed.metadata,
+            offsets: parsed.offsets,
         })
     }
 

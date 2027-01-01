@@ -1503,12 +1503,21 @@ fn test_mmap_reader_matches_streaming_across_all_dtypes_and_empty_tensors() {
             raw: vec![0, 128, 255],
         },
     ];
-    write_safetensors(&model_path, &tensors, None).unwrap();
+    let input_meta = std::collections::BTreeMap::from([
+        ("format".to_string(), "pt".to_string()),
+        ("source".to_string(), "mmap-parity".to_string()),
+    ]);
+    write_safetensors(&model_path, &tensors, Some(input_meta)).unwrap();
 
     let mut stream = SafetensorsReader::open(&model_path).unwrap();
     // SAFETY: `model_path` is a private temp file that is not modified until both readers drop.
     let mut mapped = unsafe { SafetensorsReader::open_mmap(&model_path).unwrap() };
 
+    assert_eq!(stream.metadata, mapped.metadata);
+    assert_eq!(
+        mapped.metadata.get("format").map(String::as_str),
+        Some("pt")
+    );
     assert_eq!(stream.tensors.len(), mapped.tensors.len());
     for (a, b) in stream.tensors.iter().zip(&mapped.tensors) {
         assert_eq!(a.name, b.name);
@@ -1672,7 +1681,11 @@ fn test_run_crush_mmap_matches_streaming_outputs_and_metrics() {
             raw: vec![1, 0, 1, 1],
         },
     ];
-    write_safetensors(&model_path, &tensors, None).unwrap();
+    let input_meta = std::collections::BTreeMap::from([
+        ("format".to_string(), "pt".to_string()),
+        ("source".to_string(), "mmap-parity".to_string()),
+    ]);
+    write_safetensors(&model_path, &tensors, Some(input_meta)).unwrap();
 
     let stream_res = run_crush(&CrushConfig {
         model_path: Some(model_path.clone()),
@@ -1728,12 +1741,27 @@ fn test_run_crush_mmap_matches_streaming_outputs_and_metrics() {
         assert_eq!(a, b, "{file} bytes differed between stream and mmap");
     }
 
-    // Confirm I64 and BOOL tensors were preserved verbatim in the quantized artifact.
-    let best = read_safetensors(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    // Confirm I64/BOOL tensors and __metadata__ were preserved verbatim in the quantized artifact.
+    let best = read_safetensors_with_metadata(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    assert_eq!(best.metadata.get("format").map(String::as_str), Some("pt"));
+    assert_eq!(
+        best.metadata.get("source").map(String::as_str),
+        Some("mmap-parity")
+    );
+    assert_eq!(
+        best.metadata.get("crushml_variant").map(String::as_str),
+        Some(mmap_res.recommended_variant.as_str())
+    );
+    assert_eq!(
+        best.metadata.get("crushml_version").map(String::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert!(best
+        .tensors
         .iter()
         .any(|t| t.name == "embeddings.position_ids" && t.dtype == DType::I64));
     assert!(best
+        .tensors
         .iter()
         .any(|t| t.name == "flags.mask" && t.dtype == DType::BOOL && t.raw == vec![1, 0, 1, 1]));
 
@@ -1866,12 +1894,45 @@ fn test_back_to_back_runs_create_distinct_output_dirs_without_overwriting_input(
 fn test_sharded_checkpoint_mmap_matches_streaming() {
     let dir = TempDir::new("crushml_sharded_mmap");
     let shards = two_shards();
-    let checkpoint = write_sharded(dir.path(), &shards);
+    let checkpoint = dir.path().join("checkpoint");
+    fs::create_dir_all(&checkpoint).unwrap();
+    let mut weight_map = serde_json::Map::new();
+    for (i, (file, tensors)) in shards.iter().enumerate() {
+        let meta = if i == 0 {
+            std::collections::BTreeMap::from([
+                ("format".to_string(), "pt".to_string()),
+                ("origin".to_string(), "shard-1".to_string()),
+            ])
+        } else {
+            std::collections::BTreeMap::from([
+                ("origin".to_string(), "shard-2".to_string()),
+                ("extra".to_string(), "kept".to_string()),
+            ])
+        };
+        write_safetensors(&checkpoint.join(file), tensors, Some(meta)).unwrap();
+        for t in tensors {
+            weight_map.insert(t.name.clone(), (*file).into());
+        }
+    }
+    write_index(&checkpoint, serde_json::Value::Object(weight_map));
 
     let mut stream = CheckpointReader::open(&checkpoint).unwrap();
     // SAFETY: Private temp shard files are not modified until both readers are dropped.
     let mut mapped = unsafe { CheckpointReader::open_mmap(&checkpoint).unwrap() };
 
+    assert_eq!(stream.metadata, mapped.metadata);
+    assert_eq!(
+        mapped.metadata.get("format").map(String::as_str),
+        Some("pt")
+    );
+    assert_eq!(
+        mapped.metadata.get("origin").map(String::as_str),
+        Some("shard-1")
+    );
+    assert_eq!(
+        mapped.metadata.get("extra").map(String::as_str),
+        Some("kept")
+    );
     assert_eq!(stream.tensors.len(), mapped.tensors.len());
     assert_eq!(stream.size_bytes().unwrap(), mapped.size_bytes().unwrap());
     for (a, b) in stream.tensors.iter().zip(&mapped.tensors) {
@@ -1941,8 +2002,23 @@ fn test_sharded_checkpoint_mmap_matches_streaming() {
         }
     }
 
-    let best = read_safetensors(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    let best = read_safetensors_with_metadata(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    assert_eq!(best.metadata.get("format").map(String::as_str), Some("pt"));
+    assert_eq!(
+        best.metadata.get("origin").map(String::as_str),
+        Some("shard-1")
+    );
+    assert_eq!(best.metadata.get("extra").map(String::as_str), Some("kept"));
+    assert_eq!(
+        best.metadata.get("crushml_variant").map(String::as_str),
+        Some(mmap_res.recommended_variant.as_str())
+    );
+    assert_eq!(
+        best.metadata.get("crushml_version").map(String::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert!(best
+        .tensors
         .iter()
         .any(|t| t.name == "embeddings.position_ids" && t.dtype == DType::I64));
 
