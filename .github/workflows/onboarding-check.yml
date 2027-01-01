@@ -1,0 +1,105 @@
+name: Onboarding PR Check
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  check-onboarding:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate Ref #51 requirements
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const text = `${pr.title || ""}\n${pr.body || ""}`;
+
+            if (!/#51\b/.test(text)) {
+              core.info("PR does not reference #51; skipping onboarding check.");
+              return;
+            }
+
+            const prUser = pr.user.login;
+            const expectedPath = `contributors/${prUser}.md`;
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+
+            const hasContributorFile = files.some(
+              (f) => f.filename.toLowerCase() === expectedPath.toLowerCase()
+            );
+
+            const body = pr.body || "";
+            const imageMatches = new Set();
+            for (const m of body.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+              imageMatches.add(m[1]);
+            }
+            for (const m of body.matchAll(/<img\b[^>]*\bsrc=["']([^"']+)["']/gi)) {
+              imageMatches.add(m[1]);
+            }
+            for (const m of body.matchAll(/https:\/\/github\.com\/user-attachments\/assets\/[^\s)"'>]+/gi)) {
+              imageMatches.add(m[0]);
+            }
+
+            const missing = [];
+            if (!hasContributorFile) {
+              missing.push(`Add \`${expectedPath}\` (currently missing from the PR diff).`);
+            }
+            if (imageMatches.size < 2) {
+              missing.push(
+                `Include 2 screenshots in the PR description (found ${imageMatches.size}).`
+              );
+            }
+
+            const marker = "<!-- onboarding-check -->";
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pr.number,
+              per_page: 100,
+            });
+            const existingComment = comments.find((c) => (c.body || "").includes(marker));
+
+            if (missing.length > 0) {
+              const newBody =
+                `${marker}\n` +
+                `@${prUser}, this \`Ref #51\` PR is missing the following onboarding requirement(s):\n` +
+                missing.map((item) => `- ${item}`).join("\n");
+
+              if (existingComment) {
+                if (existingComment.body !== newBody) {
+                  await github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: existingComment.id,
+                    body: newBody,
+                  });
+                }
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  body: newBody,
+                });
+              }
+            } else if (existingComment) {
+              const passBody = `${marker}\nAll \`Ref #51\` onboarding requirements are now present.`;
+              if (existingComment.body !== passBody) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existingComment.id,
+                  body: passBody,
+                });
+              }
+            }

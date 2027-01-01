@@ -8,7 +8,7 @@ This repository participates in **Social Winter of Code (`SWoC27`)**.
 To ensure your contributions count toward points:
 
 - Pick an unassigned open issue labeled **`SWoC27`** along with its difficulty (**`Easy`**, **`Medium`**, or **`Hard`**), and comment `/assign` along with a brief implementation plan (which files you will update, your approach, and how you will test it) to get auto-assigned.
-- **One active issue at a time:** Contributors may hold only one assigned issue at a time; once that PR is merged, you are welcome to claim another.
+- **One active issue at a time:** Contributors may hold only one assigned issue at a time; once that PR is merged, you are welcome to claim another. Comment `/unassign` on an assigned issue if you need to release it, and note that issues with no linked open PR receive a reminder after 3 days and are automatically unassigned after 5 days.
 - Every merged PR must carry **`SWoC27`** and one difficulty label (**`Easy`**, **`Medium`**, or **`Hard`**) applied by a maintainer.
 
 > **First-time onboarding (No Code Required):** Want a quick way to verify your local setup first? Try [#51](https://github.com/yashmehla/crushml-rs/issues/51) (run `crushml run --demo --ui` and submit a `Ref #51` PR with two screenshots and `contributors/<your-github-username>.md`; no assignment needed, and it does not count against your one-active-issue limit).

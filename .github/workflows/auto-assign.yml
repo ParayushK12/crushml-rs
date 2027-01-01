@@ -26,6 +26,37 @@ jobs:
               return;
             }
 
+            const hasUnassignCmd = /^\s*\/unassign\b/im.test(body);
+            if (hasUnassignCmd) {
+              const assignees = issue.assignees || [];
+              const commenterLower = commenter.toLowerCase();
+              const matched = assignees.find(
+                (a) => a.login.toLowerCase() === commenterLower
+              );
+              if (!matched) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: `@${commenter}, you are not currently assigned to #${issue.number}.`,
+                });
+                return;
+              }
+              await github.rest.issues.removeAssignees({
+                owner,
+                repo,
+                issue_number: issue.number,
+                assignees: [matched.login],
+              });
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `Unassigned @${matched.login} from #${issue.number}.`,
+              });
+              return;
+            }
+
             const hasAssignCmd = /^\s*\/assign\b/im.test(body);
             if (!hasAssignCmd) {
               return;
