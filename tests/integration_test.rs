@@ -1263,6 +1263,91 @@ fn test_gguf_export_reader_roundtrip() {
     }
 }
 
+#[test]
+fn test_gguf_q4_1_and_q8_1_library_roundtrip_and_asymmetric_accuracy() {
+    use crushml::gguf::{write_gguf, GgufQuantization};
+    use crushml::gguf_reader::{read_gguf, GgufType};
+
+    let dir = TempDir::new("gguf_q4_1_q8_1_readback");
+
+    // Deterministic asymmetric shifted fixture: positive-shifted block 0 and negative-shifted block 1.
+    let weights: Vec<f32> = (0..64)
+        .map(|i| {
+            if i < 32 {
+                10.0 + i as f32 * 0.25
+            } else {
+                -12.0 + (i - 32) as f32 * 0.5
+            }
+        })
+        .collect();
+
+    let ids: [i64; 3] = [0, -1, 9007199254740993];
+    let raw_ids: Vec<u8> = ids.iter().flat_map(|v| v.to_le_bytes()).collect();
+
+    let tensors = vec![
+        TensorData::from_f32("weight", vec![2, 32], &weights),
+        TensorData::from_f32("bias", vec![3], &[1.0, -2.0, 3.0]),
+        TensorData {
+            name: "position_ids".into(),
+            dtype: DType::I64,
+            shape: vec![3],
+            raw: raw_ids.clone(),
+        },
+    ];
+
+    let mut errors = std::collections::BTreeMap::new();
+    for (name, quantization, expected_type) in [
+        ("q4_0", GgufQuantization::Q4_0, GgufType::Q4_0),
+        ("q4_1", GgufQuantization::Q4_1, GgufType::Q4_1),
+        ("q8_0", GgufQuantization::Q8_0, GgufType::Q8_0),
+        ("q8_1", GgufQuantization::Q8_1, GgufType::Q8_1),
+    ] {
+        let path = dir.path().join(format!("{name}.gguf"));
+        write_gguf(&path, &tensors, quantization).unwrap();
+
+        let file = read_gguf(&path).unwrap();
+        assert_eq!(file.tensors.len(), 3);
+
+        let weight = file.tensor("weight").unwrap();
+        assert_eq!(weight.shape, vec![2, 32]);
+        assert_eq!(weight.dtype, expected_type);
+
+        // Confirm Q8_1 auxiliary weighted-sum bytes match GGML `quantize_row_q8_1_ref`:
+        // https://github.com/ggml-org/llama.cpp/blob/1eaa3059aaa0c7d61c950bf6a35657cec2582816/ggml/src/ggml-quants.c#L299-L333
+        if quantization == GgufQuantization::Q8_1 {
+            assert_eq!(&weight.raw[2..4], &[0xf0, 0x5e]);
+            assert_eq!(&weight.raw[38..40], &[0x41, 0xd8]);
+        }
+
+        let decoded = weight.to_f32().unwrap();
+        assert_eq!(decoded.len(), weights.len());
+
+        let max_err = decoded
+            .iter()
+            .zip(&weights)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        let cos = cosine_similarity(&weights, &decoded);
+        println!("{name}: max_abs_err={max_err:.6}, cosine={cos:.6}");
+        errors.insert(name, (max_err, cos));
+
+        let bias = file.tensor("bias").unwrap();
+        assert_eq!(bias.to_f32().unwrap(), vec![1.0, -2.0, 3.0]);
+
+        let position_ids = file.tensor("position_ids").unwrap();
+        assert!(matches!(&position_ids.dtype, GgufType::Plain(DType::I64)));
+        assert_eq!(position_ids.raw, raw_ids);
+    }
+
+    // On shifted asymmetric blocks, Q4_1 preserves range markedly better than Q4_0.
+    assert!(errors["q4_1"].0 < errors["q4_0"].0);
+    assert!(errors["q4_1"].1 > errors["q4_0"].1);
+    assert!(errors["q4_1"].0 <= 0.501);
+    // Q8_1 reconstructs with the same formula as Q8_0 (q * d).
+    assert!((errors["q8_1"].0 - errors["q8_0"].0).abs() < 1e-6);
+    assert!(errors["q8_1"].0 <= 0.08);
+}
+
 /// Writes `shards` plus an index that lists them, and returns the checkpoint directory.
 fn write_sharded(dir: &Path, shards: &[(&str, Vec<TensorData>)]) -> PathBuf {
     let checkpoint = dir.join("sharded");

@@ -16,12 +16,16 @@ const MAGIC: &[u8; 4] = b"GGUF";
 const DEFAULT_ALIGNMENT: u64 = 32;
 const MAX_DIMS: u32 = 4;
 
-/// Values per `Q8_0` or `Q4_0` block.
+/// Values per `Q4_0`, `Q4_1`, `Q8_0`, or `Q8_1` block.
 pub const BLOCK_LEN: usize = 32;
-/// An `f16` scale followed by 32 signed bytes.
-const Q8_0_BLOCK_BYTES: usize = 34;
 /// An `f16` scale followed by 32 packed nibbles.
 const Q4_0_BLOCK_BYTES: usize = 18;
+/// An `f16` scale, an `f16` minimum offset, and 32 packed nibbles.
+const Q4_1_BLOCK_BYTES: usize = 20;
+/// An `f16` scale followed by 32 signed bytes.
+const Q8_0_BLOCK_BYTES: usize = 34;
+/// An `f16` scale, an `f16` weighted sum (`d * sum(qs)`), and 32 signed bytes.
+const Q8_1_BLOCK_BYTES: usize = 36;
 
 /// A metadata value. Arrays keep their elements in file order.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,8 +50,16 @@ pub enum MetaValue {
 pub enum GgufType {
     /// 32-value blocks of 4-bit values with one scale each.
     Q4_0,
+    /// 32-value blocks of 4-bit unsigned values with one scale and minimum offset each.
+    Q4_1,
     /// 32-value blocks of 8-bit values with one scale each.
     Q8_0,
+    /// 32-value blocks of 8-bit signed values with a scale and precomputed weighted sum.
+    ///
+    /// In GGML/llama.cpp, Q8_1 is primarily an intermediate dot-product format rather than
+    /// a standard stored weight format; element reconstruction (`q * d`) is provided as an
+    /// additional crushml capability.
+    Q8_1,
     /// Unquantized elements.
     Plain(DType),
 }
@@ -58,7 +70,9 @@ impl GgufType {
             0 => Self::Plain(DType::F32),
             1 => Self::Plain(DType::F16),
             2 => Self::Q4_0,
+            3 => Self::Q4_1,
             8 => Self::Q8_0,
+            9 => Self::Q8_1,
             24 => Self::Plain(DType::I8),
             25 => Self::Plain(DType::I16),
             26 => Self::Plain(DType::I32),
@@ -73,7 +87,9 @@ impl GgufType {
     fn block(&self) -> (usize, usize) {
         match self {
             Self::Q4_0 => (BLOCK_LEN, Q4_0_BLOCK_BYTES),
+            Self::Q4_1 => (BLOCK_LEN, Q4_1_BLOCK_BYTES),
             Self::Q8_0 => (BLOCK_LEN, Q8_0_BLOCK_BYTES),
+            Self::Q8_1 => (BLOCK_LEN, Q8_1_BLOCK_BYTES),
             Self::Plain(dtype) => {
                 let bytes = match dtype {
                     DType::F64 | DType::I64 | DType::U64 => 8,
@@ -100,11 +116,13 @@ pub struct GgufTensor {
 }
 
 impl GgufTensor {
-    /// Decode the tensor to `f32`, dequantizing `Q8_0` and `Q4_0` blocks.
+    /// Decode the tensor to `f32`, dequantizing `Q4_0`, `Q4_1`, `Q8_0`, and `Q8_1` blocks.
     pub fn to_f32(&self) -> Result<Vec<f32>, String> {
         match &self.dtype {
-            GgufType::Q8_0 => Ok(dequantize_q8_0(&self.raw)),
             GgufType::Q4_0 => Ok(dequantize_q4_0(&self.raw)),
+            GgufType::Q4_1 => Ok(dequantize_q4_1(&self.raw)),
+            GgufType::Q8_0 => Ok(dequantize_q8_0(&self.raw)),
+            GgufType::Q8_1 => Ok(dequantize_q8_1(&self.raw)),
             GgufType::Plain(dtype) => TensorData {
                 name: self.name.clone(),
                 dtype: dtype.clone(),
@@ -143,6 +161,24 @@ pub fn dequantize_q8_0(raw: &[u8]) -> Vec<f32> {
     out
 }
 
+/// Dequantize `Q8_1` blocks as `q * d`.
+///
+/// Official GGML/llama.cpp
+/// ([`ggml_type_traits`](https://github.com/ggml-org/llama.cpp/blob/1eaa3059aaa0c7d61c950bf6a35657cec2582816/ggml/src/ggml.c#L754-L760))
+/// does not define a `dequantize_row_q8_1` helper because `Q8_1` is primarily an
+/// intermediate dot-product format; the auxiliary `s = sum(qs) * d` field at bytes
+/// `2..4` is **not** an additive offset and is ignored during element reconstruction.
+///
+/// Trailing bytes that do not fill a block are ignored.
+pub fn dequantize_q8_1(raw: &[u8]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(raw.len() / Q8_1_BLOCK_BYTES * BLOCK_LEN);
+    for block in raw.chunks_exact(Q8_1_BLOCK_BYTES) {
+        let scale = f16::from_le_bytes([block[0], block[1]]).to_f32();
+        out.extend(block[4..].iter().map(|&b| f32::from(b as i8) * scale));
+    }
+    out
+}
+
 /// Dequantize `Q4_0` blocks. Trailing bytes that do not fill a block are ignored.
 pub fn dequantize_q4_0(raw: &[u8]) -> Vec<f32> {
     let mut out = Vec::with_capacity(raw.len() / Q4_0_BLOCK_BYTES * BLOCK_LEN);
@@ -152,6 +188,23 @@ pub fn dequantize_q4_0(raw: &[u8]) -> Vec<f32> {
         // Low nibbles hold the first 16 values and high nibbles the last 16.
         out.extend(block[2..].iter().map(|&b| value(b & 0x0F)));
         out.extend(block[2..].iter().map(|&b| value(b >> 4)));
+    }
+    out
+}
+
+/// Dequantize `Q4_1` blocks as `nibble * d + m`.
+///
+/// Follows GGML [`dequantize_row_q4_1`](https://github.com/ggml-org/llama.cpp/blob/1eaa3059aaa0c7d61c950bf6a35657cec2582816/ggml/src/ggml-quants.c#L482-L500):
+/// low nibbles hold the first 16 values and high nibbles hold the last 16.
+/// Trailing bytes that do not fill a block are ignored.
+pub fn dequantize_q4_1(raw: &[u8]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(raw.len() / Q4_1_BLOCK_BYTES * BLOCK_LEN);
+    for block in raw.chunks_exact(Q4_1_BLOCK_BYTES) {
+        let scale = f16::from_le_bytes([block[0], block[1]]).to_f32();
+        let min = f16::from_le_bytes([block[2], block[3]]).to_f32();
+        let value = |nibble: u8| f32::from(nibble) * scale + min;
+        out.extend(block[4..].iter().map(|&b| value(b & 0x0F)));
+        out.extend(block[4..].iter().map(|&b| value(b >> 4)));
     }
     out
 }
