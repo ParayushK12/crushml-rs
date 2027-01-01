@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use crate::gguf_quant::{quantize_q4_0, quantize_q8_0};
+use crate::gguf_quant::{quantize_q4_0, quantize_q4_1, quantize_q8_0, quantize_q8_1};
 use crate::safetensors::{DType, TensorData};
 
 const ALIGNMENT: usize = 32;
@@ -10,7 +10,11 @@ const ALIGNMENT: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GgufQuantization {
     Q4_0,
+    Q4_1,
     Q8_0,
+    /// Intermediate GGML dot-product format (type ID 9); not a standard
+    /// llama.cpp stored model weight format.
+    Q8_1,
 }
 
 struct EncodedTensor {
@@ -94,7 +98,9 @@ fn encode_tensor(
 
         match quantization {
             GgufQuantization::Q4_0 => (2, quantize_q4_0(&weights)?),
+            GgufQuantization::Q4_1 => (3, quantize_q4_1(&weights)?),
             GgufQuantization::Q8_0 => (8, quantize_q8_0(&weights)?),
+            GgufQuantization::Q8_1 => (9, quantize_q8_1(&weights)?),
         }
     } else {
         (original_type, tensor.raw.clone())
@@ -200,23 +206,50 @@ mod tests {
         let tensor = TensorData::from_f32("weight", vec![2, 32], &[1.0; 64]);
 
         let q4 = encode_tensor(&tensor, GgufQuantization::Q4_0).unwrap();
+        let q4_1 = encode_tensor(&tensor, GgufQuantization::Q4_1).unwrap();
         let q8 = encode_tensor(&tensor, GgufQuantization::Q8_0).unwrap();
+        let q8_1 = encode_tensor(&tensor, GgufQuantization::Q8_1).unwrap();
 
         assert_eq!(q4.type_id, 2);
         assert_eq!(q4.data.len(), 36);
+        assert_eq!(q4_1.type_id, 3);
+        assert_eq!(q4_1.data.len(), 40);
         assert_eq!(q8.type_id, 8);
         assert_eq!(q8.data.len(), 68);
+        assert_eq!(q8_1.type_id, 9);
+        assert_eq!(q8_1.data.len(), 72);
+    }
+
+    #[test]
+    fn gguf_header_and_alignment_for_q4_1_and_q8_1() {
+        let tensor = TensorData::from_f32("weight", vec![2, 32], &[1.0; 64]);
+
+        for quantization in [GgufQuantization::Q4_1, GgufQuantization::Q8_1] {
+            let bytes = encode_gguf(std::slice::from_ref(&tensor), quantization).unwrap();
+
+            assert_eq!(&bytes[..4], b"GGUF");
+            assert_eq!(&bytes[4..8], &3u32.to_le_bytes());
+            assert_eq!(&bytes[8..16], &1u64.to_le_bytes());
+            assert_eq!(bytes.len() % ALIGNMENT, 0);
+        }
     }
 
     #[test]
     fn preserves_unaligned_tensors() {
         let tensor = TensorData::from_f32("bias", vec![3], &[1.0, 2.0, 3.0]);
 
-        let exported = encode_tensor(&tensor, GgufQuantization::Q4_0).unwrap();
+        for quantization in [
+            GgufQuantization::Q4_0,
+            GgufQuantization::Q4_1,
+            GgufQuantization::Q8_0,
+            GgufQuantization::Q8_1,
+        ] {
+            let exported = encode_tensor(&tensor, quantization).unwrap();
 
-        assert_eq!(exported.type_id, 0);
-        assert_eq!(exported.data, tensor.raw);
-        assert_eq!(exported.shape, tensor.shape);
+            assert_eq!(exported.type_id, 0);
+            assert_eq!(exported.data, tensor.raw);
+            assert_eq!(exported.shape, tensor.shape);
+        }
     }
 
     #[test]

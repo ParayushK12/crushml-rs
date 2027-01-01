@@ -1,5 +1,6 @@
 use crushml::gguf_reader::{
-    dequantize_q4_0, dequantize_q8_0, parse_gguf, read_gguf, GgufType, MetaValue, BLOCK_LEN,
+    dequantize_q4_0, dequantize_q4_1, dequantize_q8_0, dequantize_q8_1, parse_gguf, read_gguf,
+    GgufType, MetaValue, BLOCK_LEN,
 };
 use crushml::quantize::{cosine_similarity, max_abs_diff};
 use crushml::safetensors::DType;
@@ -7,7 +8,9 @@ use half::f16;
 
 const F32: u32 = 0;
 const Q4_0: u32 = 2;
+const Q4_1: u32 = 3;
 const Q8_0: u32 = 8;
+const Q8_1: u32 = 9;
 
 /// Writes GGUF bytes field by field, so the reader is not checked against its own code.
 struct Builder {
@@ -230,6 +233,142 @@ fn dequantizes_known_blocks() {
         .map(|n| (n - 8) as f32 * -0.25)
         .collect();
     assert_eq!(dequantize_q4_0(&q4), expected);
+
+    // Independent hand-constructed Q4_1 block: d = 0.5, m = -3.0.
+    // Low nibbles count up from 0 and high nibbles count down from 15.
+    let mut q4_1 = f16::from_f32(0.5).to_le_bytes().to_vec();
+    q4_1.extend(f16::from_f32(-3.0).to_le_bytes());
+    q4_1.extend((0..16_u8).map(|i| i | ((15 - i) << 4)));
+    let expected_q4_1: Vec<f32> = (0..16)
+        .chain((0..16).rev())
+        .map(|n| n as f32 * 0.5 - 3.0)
+        .collect();
+    assert_eq!(dequantize_q4_1(&q4_1), expected_q4_1);
+
+    // Independent hand-constructed Q8_1 block: d = 0.25, arbitrary nonzero s = 99.0.
+    // Element reconstruction MUST compute `q * d` and ignore `s`.
+    let mut q8_1 = f16::from_f32(0.25).to_le_bytes().to_vec();
+    q8_1.extend(f16::from_f32(99.0).to_le_bytes());
+    q8_1.extend((0..32).map(|i| (i - 16_i8) as u8));
+    let expected_q8_1: Vec<f32> = (0..32).map(|i| (i - 16) as f32 * 0.25).collect();
+    assert_eq!(dequantize_q8_1(&q8_1), expected_q8_1);
+
+    // Trailing bytes that do not fill a complete block are ignored by direct decoders.
+    q4_1.extend([0xAA; 19]);
+    q8_1.extend([0xBB; 35]);
+    assert_eq!(dequantize_q4_1(&q4_1), expected_q4_1);
+    assert_eq!(dequantize_q8_1(&q8_1), expected_q8_1);
+}
+
+#[test]
+fn reads_external_ggml_q4_1_and_q8_1_fixtures_and_alignment() {
+    // Bytes generated independently by compiling GGML `quantize_row_q4_1_ref` and
+    // `quantize_row_q8_1_ref` from:
+    // https://github.com/ggml-org/llama.cpp/blob/1eaa3059aaa0c7d61c950bf6a35657cec2582816/ggml/src/ggml-quants.c#L147-L333
+    // Inputs:
+    //   block 0: 10.0 + i * 0.25 (i in 0..32)
+    //   block 1: -12.0 + (i - 32) * 0.5 (i in 32..64)
+    let q4_1_ref = vec![
+        0x22, 0x38, 0x00, 0x49, 0x80, 0x80, 0x91, 0x91, 0xa2, 0xa2, 0xb3, 0xb3, 0xc4, 0xc4, 0xd5,
+        0xd5, 0xe6, 0xe6, 0xf7, 0xf7, 0x22, 0x3c, 0x00, 0xca, 0x80, 0x80, 0x91, 0x91, 0xa2, 0xa2,
+        0xb3, 0xb3, 0xc4, 0xc4, 0xd5, 0xd5, 0xe6, 0xe6, 0xf7, 0xf7,
+    ];
+    let q8_1_ref = vec![
+        0x79, 0x30, 0xf0, 0x5e, 0x48, 0x49, 0x4b, 0x4d, 0x4f, 0x50, 0x52, 0x54, 0x56, 0x58, 0x59,
+        0x5b, 0x5d, 0x5f, 0x61, 0x62, 0x64, 0x66, 0x68, 0x6a, 0x6b, 0x6d, 0x6f, 0x71, 0x72, 0x74,
+        0x76, 0x78, 0x7a, 0x7b, 0x7d, 0x7f, 0x0c, 0x2e, 0x41, 0xd8, 0x81, 0x86, 0x8c, 0x91, 0x96,
+        0x9b, 0xa1, 0xa6, 0xab, 0xb1, 0xb6, 0xbb, 0xc0, 0xc6, 0xcb, 0xd0, 0xd6, 0xdb, 0xe0, 0xe6,
+        0xeb, 0xf0, 0xf5, 0xfb, 0x00, 0x05, 0x0b, 0x10, 0x15, 0x1a, 0x20, 0x25,
+    ];
+    let original: Vec<f32> = (0..64)
+        .map(|i| {
+            if i < 32 {
+                10.0 + i as f32 * 0.25
+            } else {
+                -12.0 + (i - 32) as f32 * 0.5
+            }
+        })
+        .collect();
+
+    // Verify 32-byte offset padding: 20 B -> next offset 32; 36 B -> next offset 64;
+    // 40 B -> next offset 64.
+    let bytes = Builder::new()
+        .tensor("q4_1_one", &[32], Q4_1, q4_1_ref[..20].to_vec())
+        .tensor("q8_1_one", &[32], Q8_1, q8_1_ref[..36].to_vec())
+        .tensor("q4_1_two", &[32, 2], Q4_1, q4_1_ref)
+        .tensor("q8_1_two", &[32, 2], Q8_1, q8_1_ref)
+        .build();
+
+    let file = parse_gguf(&bytes).unwrap();
+    let summary: Vec<_> = file
+        .tensors
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                &t.dtype,
+                t.shape.as_slice(),
+                t.offset,
+                t.raw.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("q4_1_one", &GgufType::Q4_1, [32].as_slice(), 0, 20),
+            ("q8_1_one", &GgufType::Q8_1, [32].as_slice(), 32, 36),
+            ("q4_1_two", &GgufType::Q4_1, [2, 32].as_slice(), 96, 40),
+            ("q8_1_two", &GgufType::Q8_1, [2, 32].as_slice(), 160, 72),
+        ]
+    );
+
+    let d4 = file.tensor("q4_1_two").unwrap().to_f32().unwrap();
+    let d8 = file.tensor("q8_1_two").unwrap().to_f32().unwrap();
+    assert!(max_abs_diff(&original, &d4) <= 0.501);
+    assert!(max_abs_diff(&original, &d8) <= 0.08);
+    assert!(cosine_similarity(&original, &d4) > 0.999);
+    assert!(cosine_similarity(&original, &d8) > 0.99999);
+}
+
+#[test]
+fn rejects_invalid_and_truncated_q4_1_and_q8_1_tensors() {
+    let cases = [
+        (
+            "not a multiple of 32",
+            Builder::new()
+                .tensor("t", &[16, 2], Q4_1, vec![0; 20])
+                .build(),
+        ),
+        (
+            "not a multiple of 32",
+            Builder::new()
+                .tensor("t", &[16, 2], Q8_1, vec![0; 36])
+                .build(),
+        ),
+        (
+            "past the end of the file",
+            Builder::new().tensor("t", &[64], Q4_1, vec![0; 19]).build(),
+        ),
+        (
+            "past the end of the file",
+            Builder::new().tensor("t", &[64], Q8_1, vec![0; 35]).build(),
+        ),
+    ];
+    for (expected, bytes) in cases {
+        let err = parse_gguf(&bytes).expect_err(expected);
+        assert!(err.contains(expected), "expected '{expected}', got '{err}'");
+    }
+
+    // Truncating a valid single-block file before the final block byte fails.
+    for (kind, raw_len) in [(Q4_1, 20), (Q8_1, 36)] {
+        let full = Builder::new()
+            .tensor("t", &[32], kind, vec![0; raw_len])
+            .build();
+        let padding = raw_len.next_multiple_of(32) - raw_len;
+        let truncated = &full[..full.len() - padding - 1];
+        assert!(parse_gguf(truncated).is_err(), "kind {kind}");
+    }
 }
 
 #[test]
