@@ -1,8 +1,9 @@
 name: PR Assignment Guard
 
 on:
-  pull_request_target:
-    types: [opened, reopened, edited, synchronize]
+  workflow_run:
+    workflows: ["PR Event"]
+    types: [completed]
 
 permissions:
   pull-requests: write
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   guard:
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check issue assignment and PR claim
@@ -17,7 +19,32 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
+            const run = context.payload.workflow_run;
+            let pr = null;
+
+            if (run.pull_requests && run.pull_requests.length > 0) {
+              pr = (
+                await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: run.pull_requests[0].number,
+                })
+              ).data;
+            } else {
+              const openPrs = await github.paginate(github.rest.pulls.list, {
+                owner,
+                repo,
+                state: "open",
+                per_page: 100,
+              });
+              pr = openPrs.find((p) => p.head.sha === run.head_sha) || null;
+            }
+
+            if (!pr || pr.state !== "open") {
+              core.info(`No open PR found for head SHA ${run.head_sha}; skipping.`);
+              return;
+            }
+
             const prUser = pr.user.login;
             const prUserLower = prUser.toLowerCase();
 
