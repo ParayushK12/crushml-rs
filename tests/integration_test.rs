@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crushml::engine::{run_crush, CrushConfig, CrushResult};
+use crushml::engine::{run_crush, run_crush_mmap, CrushConfig, CrushResult};
 use crushml::quantize::{
     cosine_similarity, dequantize_fp16_bytes, dequantize_int4_packed, dequantize_int8,
     quantize_fp16_bytes, quantize_int4_packed, quantize_int8_symmetric,
 };
 use crushml::safetensors::{
-    read_safetensors, read_safetensors_with_metadata, write_safetensors, DType, TensorData,
+    read_safetensors, read_safetensors_with_metadata, write_safetensors, CheckpointReader, DType,
+    SafetensorsReader, TensorData,
 };
 
 struct TempDir(PathBuf);
@@ -794,6 +795,7 @@ fn test_run_crush_normalizes_relative_dot_paths_in_results_json() {
     use std::path::Component;
 
     let dir = TempDir::new("crushml_norm_paths");
+    fs::create_dir_all(dir.path().join("sub")).unwrap();
     let dot_out = dir.path().join("sub").join("..").join(".").join("out");
     let model_path = dir.path().join("model.safetensors");
     let weights = TensorData::from_f32("proj.weight", vec![4, 8], &[0.1; 32]);
@@ -1401,4 +1403,625 @@ fn test_safetensors_preserves_metadata_roundtrip() {
         sharded.metadata.get("extra").map(String::as_str),
         Some("kept")
     );
+}
+
+#[test]
+fn test_mmap_reader_matches_streaming_across_all_dtypes_and_empty_tensors() {
+    let dir = TempDir::new("crushml_mmap_dtypes");
+    let model_path = dir.path().join("all_dtypes.safetensors");
+
+    let tensors = vec![
+        TensorData {
+            name: "t_bool".into(),
+            dtype: DType::BOOL,
+            shape: vec![3],
+            raw: vec![0, 1, 1],
+        },
+        TensorData {
+            name: "t_bf16".into(),
+            dtype: DType::BF16,
+            shape: vec![2],
+            raw: vec![0x80, 0x3F, 0x00, 0x40],
+        },
+        TensorData {
+            name: "t_empty_f32".into(),
+            dtype: DType::F32,
+            shape: vec![0],
+            raw: vec![],
+        },
+        TensorData {
+            name: "t_f16".into(),
+            dtype: DType::F16,
+            shape: vec![2],
+            raw: quantize_fp16_bytes(&[1.0, -0.5]),
+        },
+        TensorData::from_f32("t_f32", vec![2, 2], &[0.5, -1.25, 2.0, 0.0]),
+        TensorData {
+            name: "t_f64".into(),
+            dtype: DType::F64,
+            shape: vec![2],
+            raw: [1.5_f64, -2.5]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+        },
+        TensorData {
+            name: "t_i16".into(),
+            dtype: DType::I16,
+            shape: vec![2],
+            raw: [-3_i16, 4].iter().flat_map(|v| v.to_le_bytes()).collect(),
+        },
+        TensorData {
+            name: "t_i32".into(),
+            dtype: DType::I32,
+            shape: vec![2],
+            raw: [-100_i32, 200]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+        },
+        TensorData {
+            name: "t_i64".into(),
+            dtype: DType::I64,
+            shape: vec![1, 3],
+            raw: [10_i64, 20, 30]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+        },
+        TensorData {
+            name: "t_i8".into(),
+            dtype: DType::I8,
+            shape: vec![3],
+            raw: vec![0x80, 0x00, 0x7F],
+        },
+        TensorData {
+            name: "t_u16".into(),
+            dtype: DType::U16,
+            shape: vec![2],
+            raw: [1_u16, 512].iter().flat_map(|v| v.to_le_bytes()).collect(),
+        },
+        TensorData {
+            name: "t_u32".into(),
+            dtype: DType::U32,
+            shape: vec![2],
+            raw: [7_u32, 99999]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+        },
+        TensorData {
+            name: "t_u64".into(),
+            dtype: DType::U64,
+            shape: vec![1],
+            raw: 42_u64.to_le_bytes().to_vec(),
+        },
+        TensorData {
+            name: "t_u8".into(),
+            dtype: DType::U8,
+            shape: vec![3],
+            raw: vec![0, 128, 255],
+        },
+    ];
+    let input_meta = std::collections::BTreeMap::from([
+        ("format".to_string(), "pt".to_string()),
+        ("source".to_string(), "mmap-parity".to_string()),
+    ]);
+    write_safetensors(&model_path, &tensors, Some(input_meta)).unwrap();
+
+    let mut stream = SafetensorsReader::open(&model_path).unwrap();
+    // SAFETY: `model_path` is a private temp file that is not modified until both readers drop.
+    let mut mapped = unsafe { SafetensorsReader::open_mmap(&model_path).unwrap() };
+
+    assert_eq!(stream.metadata, mapped.metadata);
+    assert_eq!(
+        mapped.metadata.get("format").map(String::as_str),
+        Some("pt")
+    );
+    assert_eq!(stream.tensors.len(), mapped.tensors.len());
+    for (a, b) in stream.tensors.iter().zip(&mapped.tensors) {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.dtype, b.dtype);
+        assert_eq!(a.shape, b.shape);
+        assert_eq!(a.byte_len, b.byte_len);
+    }
+
+    // Non-sequential order exercising reverse and interleaved accesses.
+    let count = stream.tensors.len();
+    let order = [
+        count - 1,
+        0,
+        count / 2,
+        2,
+        count - 3,
+        1,
+        3,
+        4,
+        5,
+        6,
+        8,
+        9,
+        10,
+        12,
+    ];
+    for idx in order {
+        let a = stream.read(idx).unwrap();
+        let b = mapped.read(idx).unwrap();
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.dtype, b.dtype);
+        assert_eq!(a.shape, b.shape);
+        assert_eq!(a.raw, b.raw);
+
+        let a_slice = stream
+            .with_tensor_bytes(idx, |info, bytes| Ok((info.name.clone(), bytes.to_vec())))
+            .unwrap();
+        let b_slice = mapped
+            .with_tensor_bytes(idx, |info, bytes| Ok((info.name.clone(), bytes.to_vec())))
+            .unwrap();
+        assert_eq!(a_slice, b_slice);
+        assert_eq!(a_slice.1, a.raw);
+    }
+
+    // Out-of-bounds indices return Err instead of panicking.
+    assert!(stream.read(count).is_err());
+    assert!(mapped.read(count).is_err());
+    assert!(stream.with_tensor_bytes(count, |_, _| Ok(())).is_err());
+    assert!(mapped.with_tensor_bytes(count, |_, _| Ok(())).is_err());
+
+    // Explicitly drop mapped handle before TempDir removes the file (Windows file locking).
+    drop(mapped);
+    drop(stream);
+    assert!(fs::remove_file(&model_path).is_ok());
+}
+
+#[test]
+fn test_mmap_and_streaming_reject_malformed_files_identically() {
+    let dir = TempDir::new("crushml_mmap_malformed");
+
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", vec![]),
+        ("short_header_len", vec![1, 2, 3, 4]),
+        (
+            "header_len_overflow",
+            u64::MAX.to_le_bytes().into_iter().collect(),
+        ),
+    ];
+    // Inflate declared header length beyond file length.
+    let mut trunc_bytes = 1024_u64.to_le_bytes().to_vec();
+    trunc_bytes.extend_from_slice(b"{\"w\":");
+    cases.push(("truncated_header", trunc_bytes));
+
+    let mut bad_utf8 = 4_u64.to_le_bytes().to_vec();
+    bad_utf8.extend_from_slice(&[0xFF, 0xFE, 0xFD, 0xFC]);
+    cases.push(("invalid_utf8", bad_utf8));
+
+    let build = |header: &[u8], payload: &[u8]| {
+        let mut v = Vec::with_capacity(8 + header.len() + payload.len());
+        v.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        v.extend_from_slice(header);
+        v.extend_from_slice(payload);
+        v
+    };
+
+    cases.push(("malformed_json", build(b"{not valid json", &[])));
+    cases.push((
+        "unsupported_dtype",
+        build(
+            br#"{"w":{"dtype":"F8_E4M3","shape":[1],"data_offsets":[0,1]}}"#,
+            &[0],
+        ),
+    ));
+    cases.push((
+        "inverted_offsets",
+        build(
+            br#"{"w":{"dtype":"F32","shape":[1],"data_offsets":[4,0]}}"#,
+            &[0; 4],
+        ),
+    ));
+    cases.push((
+        "oob_offsets",
+        build(
+            br#"{"w":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#,
+            &[0; 4],
+        ),
+    ));
+    cases.push((
+        "u64_max_offset",
+        build(
+            br#"{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,18446744073709551615]}}"#,
+            &[0; 4],
+        ),
+    ));
+
+    for (name, bytes) in cases {
+        let path = dir.path().join(format!("{name}.safetensors"));
+        fs::write(&path, bytes).unwrap();
+        let stream_err = SafetensorsReader::open(&path)
+            .err()
+            .unwrap_or_else(|| panic!("stream reader unexpectedly accepted {name}"));
+        // SAFETY: `path` is a private temp file and not mutated during this call.
+        let mmap_err = unsafe { SafetensorsReader::open_mmap(&path) }
+            .err()
+            .unwrap_or_else(|| panic!("mmap reader unexpectedly accepted {name}"));
+        assert_eq!(
+            stream_err, mmap_err,
+            "error mismatch between stream and mmap for {name}"
+        );
+    }
+}
+
+#[test]
+fn test_run_crush_mmap_matches_streaming_outputs_and_metrics() {
+    let dir = TempDir::new("crushml_mmap_e2e");
+    let model_path = dir.path().join("model.safetensors");
+
+    let ramp = |n: usize, phase: f32| -> Vec<f32> {
+        (0..n)
+            .map(|i| (i as f32 * 0.23 + phase).sin() * 0.2)
+            .collect()
+    };
+    let tensors = vec![
+        TensorData::from_f32("layer1.weight", vec![16, 32], &ramp(512, 0.1)),
+        TensorData::from_f32("layer1.bias", vec![16], &ramp(16, 0.2)),
+        TensorData::from_f32("layer2.weight", vec![8, 16], &ramp(128, 0.3)),
+        TensorData::from_f32("layer2.bias", vec![8], &ramp(8, 0.4)),
+        TensorData {
+            name: "embeddings.position_ids".into(),
+            dtype: DType::I64,
+            shape: vec![1, 4],
+            raw: [0_i64, 1, 2, 3]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+        },
+        TensorData {
+            name: "flags.mask".into(),
+            dtype: DType::BOOL,
+            shape: vec![4],
+            raw: vec![1, 0, 1, 1],
+        },
+    ];
+    let input_meta = std::collections::BTreeMap::from([
+        ("format".to_string(), "pt".to_string()),
+        ("source".to_string(), "mmap-parity".to_string()),
+    ]);
+    write_safetensors(&model_path, &tensors, Some(input_meta)).unwrap();
+
+    let stream_res = run_crush(&CrushConfig {
+        model_path: Some(model_path.clone()),
+        output_dir: dir.path().join("out_stream"),
+        ..Default::default()
+    })
+    .unwrap();
+    // SAFETY: `model_path` is a private temp file and not modified during this call.
+    let mmap_res = unsafe {
+        run_crush_mmap(&CrushConfig {
+            model_path: Some(model_path),
+            output_dir: dir.path().join("out_mmap"),
+            ..Default::default()
+        })
+    }
+    .unwrap();
+
+    assert_eq!(stream_res.tensor_count, mmap_res.tensor_count);
+    assert_eq!(stream_res.total_params, mmap_res.total_params);
+    assert_eq!(stream_res.recommended_variant, mmap_res.recommended_variant);
+    assert_eq!(stream_res.baseline_size_kb, mmap_res.baseline_size_kb);
+    assert_eq!(stream_res.best_size_kb, mmap_res.best_size_kb);
+    assert_eq!(stream_res.compression_ratio, mmap_res.compression_ratio);
+    assert_eq!(stream_res.flips.len(), mmap_res.flips.len());
+    for (fa, fb) in stream_res.flips.iter().zip(&mmap_res.flips) {
+        assert_eq!(fa.sample_id, fb.sample_id);
+        assert_eq!(fa.baseline_pred, fb.baseline_pred);
+        assert_eq!(fa.compressed_pred, fb.compressed_pred);
+        assert_eq!(fa.variant, fb.variant);
+    }
+
+    assert_eq!(stream_res.variants.len(), mmap_res.variants.len());
+    for (va, vb) in stream_res.variants.iter().zip(&mmap_res.variants) {
+        assert_eq!(va.variant, vb.variant);
+        assert_eq!(va.dtype, vb.dtype);
+        assert_eq!(va.size_kb, vb.size_kb);
+        assert_eq!(va.size_reduction_pct, vb.size_reduction_pct);
+        assert_eq!(va.accuracy, vb.accuracy);
+        assert_eq!(va.accuracy_delta, vb.accuracy_delta);
+        assert_eq!(va.cosine_sim, vb.cosine_sim);
+        assert_eq!(va.max_abs_diff, vb.max_abs_diff);
+        assert_eq!(va.flipped_samples, vb.flipped_samples);
+    }
+
+    for file in [
+        "model_fp16.safetensors",
+        "model_int8_tensor.safetensors",
+        "model_int8_channel.safetensors",
+        "model_int4_packed.safetensors",
+    ] {
+        let a = fs::read(Path::new(&stream_res.output_dir).join(file)).unwrap();
+        let b = fs::read(Path::new(&mmap_res.output_dir).join(file)).unwrap();
+        assert_eq!(a, b, "{file} bytes differed between stream and mmap");
+    }
+
+    // Confirm I64/BOOL tensors and __metadata__ were preserved verbatim in the quantized artifact.
+    let best = read_safetensors_with_metadata(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    assert_eq!(best.metadata.get("format").map(String::as_str), Some("pt"));
+    assert_eq!(
+        best.metadata.get("source").map(String::as_str),
+        Some("mmap-parity")
+    );
+    assert_eq!(
+        best.metadata.get("crushml_variant").map(String::as_str),
+        Some(mmap_res.recommended_variant.as_str())
+    );
+    assert_eq!(
+        best.metadata.get("crushml_version").map(String::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert!(best
+        .tensors
+        .iter()
+        .any(|t| t.name == "embeddings.position_ids" && t.dtype == DType::I64));
+    assert!(best
+        .tensors
+        .iter()
+        .any(|t| t.name == "flags.mask" && t.dtype == DType::BOOL && t.raw == vec![1, 0, 1, 1]));
+
+    // Ensure run_crush_mmap rejects demo mode cleanly.
+    // SAFETY: No file is mapped when `demo: true`.
+    let demo_err = unsafe {
+        run_crush_mmap(&CrushConfig {
+            demo: true,
+            output_dir: dir.path().join("out_demo_rejected"),
+            ..Default::default()
+        })
+    };
+    assert!(demo_err.is_err());
+    assert!(!dir.path().join("out_demo_rejected").exists());
+}
+
+#[test]
+fn test_cli_mmap_matches_default_and_rejects_demo() {
+    let dir = TempDir::new("crushml_cli_mmap");
+    let demo_out = dir.path().join("demo_mmap_out");
+    let bad = Command::new(env!("CARGO_BIN_EXE_crushml"))
+        .args(["run", "--demo", "--mmap", "--output"])
+        .arg(&demo_out)
+        .output()
+        .expect("run crushml --demo --mmap");
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("--mmap"),
+        "expected --mmap error, got {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    assert!(!demo_out.exists());
+
+    let model_path = dir.path().join("cli_model.safetensors");
+    let values: Vec<f32> = (0..256).map(|i| (i as f32 * 0.17).cos() * 0.3).collect();
+    write_safetensors(
+        &model_path,
+        &[
+            TensorData::from_f32("fc.weight", vec![8, 32], &values),
+            TensorData::from_f32("fc.bias", vec![8], &values[..8]),
+            TensorData {
+                name: "meta.ids".into(),
+                dtype: DType::I64,
+                shape: vec![2],
+                raw: [1_i64, 2].iter().flat_map(|v| v.to_le_bytes()).collect(),
+            },
+        ],
+        None,
+    )
+    .unwrap();
+
+    let stream_out = Command::new(env!("CARGO_BIN_EXE_crushml"))
+        .arg("run")
+        .arg(&model_path)
+        .args(["--json", "--output"])
+        .arg(dir.path().join("stream_out"))
+        .output()
+        .expect("run crushml default");
+    assert!(
+        stream_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&stream_out.stderr)
+    );
+
+    let mmap_out = Command::new(env!("CARGO_BIN_EXE_crushml"))
+        .arg("run")
+        .arg(&model_path)
+        .args(["--mmap", "--json", "--output"])
+        .arg(dir.path().join("mmap_out"))
+        .output()
+        .expect("run crushml --mmap");
+    assert!(
+        mmap_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&mmap_out.stderr)
+    );
+
+    let a: CrushResult = serde_json::from_slice(&stream_out.stdout).unwrap();
+    let b: CrushResult = serde_json::from_slice(&mmap_out.stdout).unwrap();
+    assert_eq!(a.recommended_variant, b.recommended_variant);
+    assert_eq!(a.compression_ratio, b.compression_ratio);
+    assert_eq!(a.tensor_count, b.tensor_count);
+    assert_eq!(a.total_params, b.total_params);
+    for (va, vb) in a.variants.iter().zip(&b.variants) {
+        assert_eq!(va.variant, vb.variant);
+        assert_eq!(va.size_kb, vb.size_kb);
+        assert_eq!(va.cosine_sim, vb.cosine_sim);
+        assert_eq!(va.max_abs_diff, vb.max_abs_diff);
+        assert_eq!(va.flipped_samples, vb.flipped_samples);
+    }
+}
+
+#[test]
+fn test_back_to_back_runs_create_distinct_output_dirs_without_overwriting_input() {
+    let dir = TempDir::new("crushml_run_dir_collision");
+    let input_path = dir.path().join("model_fp16.safetensors");
+    write_safetensors(
+        &input_path,
+        &[TensorData::from_f32("fc.weight", vec![4, 4], &[0.25; 16])],
+        None,
+    )
+    .unwrap();
+    let original_bytes = fs::read(&input_path).unwrap();
+
+    let out_dir = dir.path().join("out");
+    let r1 = run_crush(&CrushConfig {
+        model_path: Some(input_path.clone()),
+        output_dir: out_dir.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    // SAFETY: `input_path` is a private temp file and not modified during this call.
+    let r2 = unsafe {
+        run_crush_mmap(&CrushConfig {
+            model_path: Some(input_path.clone()),
+            output_dir: out_dir,
+            ..Default::default()
+        })
+    }
+    .unwrap();
+
+    assert_ne!(r1.run_id, r2.run_id);
+    assert_ne!(r1.output_dir, r2.output_dir);
+    assert!(Path::new(&r1.results_path).is_file());
+    assert!(Path::new(&r2.results_path).is_file());
+    assert_eq!(fs::read(&input_path).unwrap(), original_bytes);
+}
+
+#[test]
+fn test_sharded_checkpoint_mmap_matches_streaming() {
+    let dir = TempDir::new("crushml_sharded_mmap");
+    let shards = two_shards();
+    let checkpoint = dir.path().join("checkpoint");
+    fs::create_dir_all(&checkpoint).unwrap();
+    let mut weight_map = serde_json::Map::new();
+    for (i, (file, tensors)) in shards.iter().enumerate() {
+        let meta = if i == 0 {
+            std::collections::BTreeMap::from([
+                ("format".to_string(), "pt".to_string()),
+                ("origin".to_string(), "shard-1".to_string()),
+            ])
+        } else {
+            std::collections::BTreeMap::from([
+                ("origin".to_string(), "shard-2".to_string()),
+                ("extra".to_string(), "kept".to_string()),
+            ])
+        };
+        write_safetensors(&checkpoint.join(file), tensors, Some(meta)).unwrap();
+        for t in tensors {
+            weight_map.insert(t.name.clone(), (*file).into());
+        }
+    }
+    write_index(&checkpoint, serde_json::Value::Object(weight_map));
+
+    let mut stream = CheckpointReader::open(&checkpoint).unwrap();
+    // SAFETY: Private temp shard files are not modified until both readers are dropped.
+    let mut mapped = unsafe { CheckpointReader::open_mmap(&checkpoint).unwrap() };
+
+    assert_eq!(stream.metadata, mapped.metadata);
+    assert_eq!(
+        mapped.metadata.get("format").map(String::as_str),
+        Some("pt")
+    );
+    assert_eq!(
+        mapped.metadata.get("origin").map(String::as_str),
+        Some("shard-1")
+    );
+    assert_eq!(
+        mapped.metadata.get("extra").map(String::as_str),
+        Some("kept")
+    );
+    assert_eq!(stream.tensors.len(), mapped.tensors.len());
+    assert_eq!(stream.size_bytes().unwrap(), mapped.size_bytes().unwrap());
+    for (a, b) in stream.tensors.iter().zip(&mapped.tensors) {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.dtype, b.dtype);
+        assert_eq!(a.shape, b.shape);
+        assert_eq!(a.byte_len, b.byte_len);
+    }
+
+    for idx in 0..stream.tensors.len() {
+        let a = stream.read(idx).unwrap();
+        let b = mapped.read(idx).unwrap();
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.dtype, b.dtype);
+        assert_eq!(a.shape, b.shape);
+        assert_eq!(a.raw, b.raw);
+
+        let a_slice = stream
+            .with_tensor_bytes(idx, |info, bytes| Ok((info.name.clone(), bytes.to_vec())))
+            .unwrap();
+        let b_slice = mapped
+            .with_tensor_bytes(idx, |info, bytes| Ok((info.name.clone(), bytes.to_vec())))
+            .unwrap();
+        assert_eq!(a_slice, b_slice);
+        assert_eq!(a_slice.1, a.raw);
+    }
+
+    assert!(stream.read(stream.tensors.len()).is_err());
+    assert!(mapped.read(mapped.tensors.len()).is_err());
+    drop(mapped);
+    drop(stream);
+
+    let stream_res = run_crush(&CrushConfig {
+        model_path: Some(checkpoint.clone()),
+        output_dir: dir.path().join("out_stream"),
+        ..Default::default()
+    })
+    .unwrap();
+    // SAFETY: Private temp shard files are not modified during this call.
+    let mmap_res = unsafe {
+        run_crush_mmap(&CrushConfig {
+            model_path: Some(checkpoint.clone()),
+            output_dir: dir.path().join("out_mmap"),
+            ..Default::default()
+        })
+    }
+    .unwrap();
+
+    assert_eq!(stream_res.tensor_count, mmap_res.tensor_count);
+    assert_eq!(stream_res.total_params, mmap_res.total_params);
+    assert_eq!(stream_res.baseline_size_kb, mmap_res.baseline_size_kb);
+    assert_eq!(stream_res.recommended_variant, mmap_res.recommended_variant);
+    assert_eq!(stream_res.compression_ratio, mmap_res.compression_ratio);
+
+    for (va, vb) in stream_res.variants.iter().zip(&mmap_res.variants) {
+        assert_eq!(va.variant, vb.variant);
+        assert_eq!(va.size_kb, vb.size_kb);
+        assert_eq!(va.cosine_sim, vb.cosine_sim);
+        assert_eq!(va.max_abs_diff, vb.max_abs_diff);
+        if va.variant != "fp32_baseline" {
+            assert_eq!(
+                fs::read(&va.artifact).unwrap(),
+                fs::read(&vb.artifact).unwrap(),
+                "{} artifact differed between streaming and mmap on sharded checkpoint",
+                va.variant
+            );
+        }
+    }
+
+    let best = read_safetensors_with_metadata(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    assert_eq!(best.metadata.get("format").map(String::as_str), Some("pt"));
+    assert_eq!(
+        best.metadata.get("origin").map(String::as_str),
+        Some("shard-1")
+    );
+    assert_eq!(best.metadata.get("extra").map(String::as_str), Some("kept"));
+    assert_eq!(
+        best.metadata.get("crushml_variant").map(String::as_str),
+        Some(mmap_res.recommended_variant.as_str())
+    );
+    assert_eq!(
+        best.metadata.get("crushml_version").map(String::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert!(best
+        .tensors
+        .iter()
+        .any(|t| t.name == "embeddings.position_ids" && t.dtype == DType::I64));
+
+    // Confirm mapped shard handles were released (Windows file locking).
+    assert!(fs::remove_dir_all(&checkpoint).is_ok());
 }

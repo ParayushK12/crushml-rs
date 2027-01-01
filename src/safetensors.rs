@@ -1,4 +1,4 @@
-//! Zero-dependency `.safetensors` binary reader and writer.
+//! Pure-Rust `.safetensors` binary reader and writer with optional memory mapping.
 //!
 //! Build a tensor in memory and read its values back before writing a model.
 //!
@@ -12,11 +12,12 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use half::{bf16, f16};
+use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 
 /// Supported safetensors element data types.
@@ -74,7 +75,7 @@ impl DType {
 struct TensorHeaderEntry {
     dtype: String,
     shape: Vec<usize>,
-    data_offsets: [usize; 2],
+    data_offsets: [u64; 2],
 }
 
 /// In-memory tensor representation.
@@ -103,45 +104,43 @@ impl TensorData {
 
     /// Decode floating-point raw tensor bytes into `Vec<f32>`.
     pub fn to_f32(&self) -> Result<Vec<f32>, String> {
-        match self.dtype {
-            DType::F64 => Ok(self
-                .raw
-                .chunks_exact(8)
-                .map(|c| f64::from_le_bytes(c.try_into().unwrap()) as f32)
-                .collect()),
-            DType::F32 => Ok(self
-                .raw
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect()),
-            DType::F16 => Ok(self
-                .raw
-                .chunks_exact(2)
-                .map(|c| f16::from_le_bytes([c[0], c[1]]).to_f32())
-                .collect()),
-            DType::BF16 => Ok(self
-                .raw
-                .chunks_exact(2)
-                .map(|c| bf16::from_le_bytes([c[0], c[1]]).to_f32())
-                .collect()),
-            DType::I8 => Ok(self.raw.iter().map(|&b| (b as i8) as f32).collect()),
-            DType::U8 => Ok(self.raw.iter().map(|&b| b as f32).collect()),
-            DType::I64
-            | DType::I32
-            | DType::I16
-            | DType::U64
-            | DType::U32
-            | DType::U16
-            | DType::BOOL => Err(format!(
-                "Tensor '{}' has non-float dtype {:?}",
-                self.name, self.dtype
-            )),
-        }
+        decode_f32(&self.dtype, &self.name, &self.raw)
     }
 
     /// Number of elements inferred from `shape`.
     pub fn numel(&self) -> usize {
         self.shape.iter().product()
+    }
+}
+
+/// Decode raw tensor bytes into `Vec<f32>` for supported floating-point and byte-int dtypes.
+pub(crate) fn decode_f32(dtype: &DType, name: &str, raw: &[u8]) -> Result<Vec<f32>, String> {
+    match dtype {
+        DType::F64 => Ok(raw
+            .chunks_exact(8)
+            .map(|c| f64::from_le_bytes(c.try_into().unwrap()) as f32)
+            .collect()),
+        DType::F32 => Ok(raw
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()),
+        DType::F16 => Ok(raw
+            .chunks_exact(2)
+            .map(|c| f16::from_le_bytes([c[0], c[1]]).to_f32())
+            .collect()),
+        DType::BF16 => Ok(raw
+            .chunks_exact(2)
+            .map(|c| bf16::from_le_bytes([c[0], c[1]]).to_f32())
+            .collect()),
+        DType::I8 => Ok(raw.iter().map(|&b| (b as i8) as f32).collect()),
+        DType::U8 => Ok(raw.iter().map(|&b| b as f32).collect()),
+        DType::I64
+        | DType::I32
+        | DType::I16
+        | DType::U64
+        | DType::U32
+        | DType::U16
+        | DType::BOOL => Err(format!("Tensor '{name}' has non-float dtype {dtype:?}")),
     }
 }
 
@@ -172,9 +171,95 @@ pub struct SafetensorsFile {
     pub metadata: BTreeMap<String, String>,
 }
 
+enum ReaderBackend {
+    File(File),
+    Mmap(Mmap),
+}
+
+fn parse_header_len(len_bytes: [u8; 8], file_len: u64) -> Result<(usize, u64), String> {
+    let header_len = u64::from_le_bytes(len_bytes);
+    let header_end = 8u64
+        .checked_add(header_len)
+        .ok_or_else(|| "Safetensors header length overflow".to_string())?;
+    if header_end > file_len {
+        return Err("Invalid safetensors file: truncated header".into());
+    }
+    let header_len_usize = usize::try_from(header_len)
+        .map_err(|_| "Safetensors header length overflow".to_string())?;
+    Ok((header_len_usize, header_end))
+}
+
+struct ParsedHeader {
+    tensors: Vec<TensorInfo>,
+    metadata: BTreeMap<String, String>,
+    offsets: Vec<u64>,
+}
+
+fn parse_header_entries(
+    header: &[u8],
+    header_end: u64,
+    file_len: u64,
+) -> Result<ParsedHeader, String> {
+    let header_str = std::str::from_utf8(header)
+        .map_err(|e| format!("Invalid UTF-8 safetensors header: {e}"))?;
+    let raw_map: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(header_str).map_err(|e| format!("Malformed JSON header: {e}"))?;
+
+    let payload_len = file_len
+        .checked_sub(header_end)
+        .ok_or_else(|| "Invalid safetensors file: truncated header".to_string())?;
+    let mut tensors = Vec::new();
+    let mut metadata = BTreeMap::new();
+    let mut offsets = Vec::new();
+    for (name, val) in raw_map {
+        if name == "__metadata__" {
+            metadata = serde_json::from_value(val)
+                .map_err(|e| format!("Invalid '__metadata__' header entry: {e}"))?;
+            continue;
+        }
+        let entry: TensorHeaderEntry = serde_json::from_value(val)
+            .map_err(|e| format!("Invalid tensor entry '{name}': {e}"))?;
+        let dtype = match entry.dtype.as_str() {
+            "F64" => DType::F64,
+            "F32" => DType::F32,
+            "F16" => DType::F16,
+            "BF16" => DType::BF16,
+            "I64" => DType::I64,
+            "I32" => DType::I32,
+            "I16" => DType::I16,
+            "I8" => DType::I8,
+            "U64" => DType::U64,
+            "U32" => DType::U32,
+            "U16" => DType::U16,
+            "U8" => DType::U8,
+            "BOOL" => DType::BOOL,
+            other => return Err(format!("Unsupported dtype '{other}' on tensor '{name}'")),
+        };
+        let [start, end] = entry.data_offsets;
+        if end < start || end > payload_len {
+            return Err(format!("Out-of-bounds offsets for tensor '{name}'"));
+        }
+        let abs_offset = header_end
+            .checked_add(start)
+            .ok_or_else(|| format!("Offset overflow for tensor '{name}'"))?;
+        let byte_len = usize::try_from(end - start)
+            .map_err(|_| format!("Tensor '{name}' size overflows platform pointer width"))?;
+        offsets.push(abs_offset);
+        tensors.push(TensorInfo::new(name, dtype, entry.shape, byte_len));
+    }
+    Ok(ParsedHeader {
+        tensors,
+        metadata,
+        offsets,
+    })
+}
+
 /// A `.safetensors` file whose header is parsed and whose tensors are read one at a time.
+///
+/// By default, [`SafetensorsReader::open`] streams tensors from disk with standard file I/O.
+/// [`SafetensorsReader::open_mmap`] provides an optional read-only memory-mapped backend.
 pub struct SafetensorsReader {
-    file: File,
+    backend: ReaderBackend,
     path: PathBuf,
     /// Tensors in name order.
     pub tensors: Vec<TensorInfo>,
@@ -185,6 +270,7 @@ pub struct SafetensorsReader {
 }
 
 impl SafetensorsReader {
+    /// Open a `.safetensors` file using buffered seek/read streaming I/O.
     pub fn open(path: &Path) -> Result<Self, String> {
         let fail = |e: std::io::Error| format!("Failed to read {}: {e}", path.display());
         let mut file = File::open(path).map_err(fail)?;
@@ -194,73 +280,149 @@ impl SafetensorsReader {
         }
         let mut len_bytes = [0u8; 8];
         file.read_exact(&mut len_bytes).map_err(fail)?;
-        let header_len = u64::from_le_bytes(len_bytes);
-        let header_end = 8u64
-            .checked_add(header_len)
-            .ok_or_else(|| "Safetensors header length overflow".to_string())?;
-        if header_end > file_len {
-            return Err("Invalid safetensors file: truncated header".into());
-        }
+        let (header_len, header_end) = parse_header_len(len_bytes, file_len)?;
 
-        let mut header = vec![0u8; header_len as usize];
+        let mut header = vec![0u8; header_len];
         file.read_exact(&mut header).map_err(fail)?;
-        let header_str = std::str::from_utf8(&header)
-            .map_err(|e| format!("Invalid UTF-8 safetensors header: {e}"))?;
-        let raw_map: BTreeMap<String, serde_json::Value> =
-            serde_json::from_str(header_str).map_err(|e| format!("Malformed JSON header: {e}"))?;
-
-        let payload_len = file_len - header_end;
-        let mut tensors = Vec::new();
-        let mut metadata = BTreeMap::new();
-        let mut offsets = Vec::new();
-        for (name, val) in raw_map {
-            if name == "__metadata__" {
-                metadata = serde_json::from_value(val)
-                    .map_err(|e| format!("Invalid '__metadata__' header entry: {e}"))?;
-                continue;
-            }
-            let entry: TensorHeaderEntry = serde_json::from_value(val)
-                .map_err(|e| format!("Invalid tensor entry '{name}': {e}"))?;
-            let dtype = match entry.dtype.as_str() {
-                "F64" => DType::F64,
-                "F32" => DType::F32,
-                "F16" => DType::F16,
-                "BF16" => DType::BF16,
-                "I64" => DType::I64,
-                "I32" => DType::I32,
-                "I16" => DType::I16,
-                "I8" => DType::I8,
-                "U64" => DType::U64,
-                "U32" => DType::U32,
-                "U16" => DType::U16,
-                "U8" => DType::U8,
-                "BOOL" => DType::BOOL,
-                other => return Err(format!("Unsupported dtype '{other}' on tensor '{name}'")),
-            };
-            let [start, end] = entry.data_offsets;
-            if end < start || end as u64 > payload_len {
-                return Err(format!("Out-of-bounds offsets for tensor '{name}'"));
-            }
-            offsets.push(header_end + start as u64);
-            tensors.push(TensorInfo::new(name, dtype, entry.shape, end - start));
-        }
+        let parsed = parse_header_entries(&header, header_end, file_len)?;
         Ok(Self {
-            file,
+            backend: ReaderBackend::File(file),
             path: path.to_path_buf(),
-            tensors,
-            metadata,
-            offsets,
+            tensors: parsed.tensors,
+            metadata: parsed.metadata,
+            offsets: parsed.offsets,
         })
     }
 
-    /// Read the data of `tensors[index]`.
+    /// Open a `.safetensors` file using a read-only memory map via `memmap2`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the underlying file is not modified or truncated
+    /// by any process for the lifetime of the returned [`SafetensorsReader`].
+    /// Read-only mappings and keeping the `File` handle open do not prevent external
+    /// mutation across all platforms; violating this invariant causes undefined behavior
+    /// (`SIGBUS` on Unix or a page-error exception on Windows). See [`memmap2::Mmap::map`].
+    pub unsafe fn open_mmap(path: &Path) -> Result<Self, String> {
+        let fail = |e: std::io::Error| format!("Failed to read {}: {e}", path.display());
+        let file = File::open(path).map_err(fail)?;
+        let file_len = file.metadata().map_err(fail)?.len();
+        if file_len < 8 {
+            return Err("Invalid safetensors file: shorter than 8-byte header length".into());
+        }
+
+        // SAFETY: Caller upholds the `open_mmap` contract that the backing file is
+        // not modified or truncated while this `Mmap` remains alive. `file_len >= 8`
+        // prevents mapping an empty file.
+        let mmap = unsafe { Mmap::map(&file) }.map_err(fail)?;
+        let mapped_len = mmap.len() as u64;
+        let len_bytes: [u8; 8] = mmap
+            .get(0..8)
+            .ok_or_else(|| {
+                "Invalid safetensors file: shorter than 8-byte header length".to_string()
+            })?
+            .try_into()
+            .unwrap();
+        let (_, header_end) = parse_header_len(len_bytes, mapped_len)?;
+        let header_end_usize = usize::try_from(header_end)
+            .map_err(|_| "Safetensors header length overflow".to_string())?;
+        let header = mmap
+            .get(8..header_end_usize)
+            .ok_or_else(|| "Invalid safetensors file: truncated header".to_string())?;
+        let parsed = parse_header_entries(header, header_end, mapped_len)?;
+        Ok(Self {
+            backend: ReaderBackend::Mmap(mmap),
+            path: path.to_path_buf(),
+            tensors: parsed.tensors,
+            metadata: parsed.metadata,
+            offsets: parsed.offsets,
+        })
+    }
+
+    fn tensor_location<'a>(
+        tensors: &'a [TensorInfo],
+        offsets: &[u64],
+        index: usize,
+    ) -> Result<(&'a TensorInfo, u64), String> {
+        let info = tensors.get(index).ok_or_else(|| {
+            format!(
+                "Tensor index {index} out of bounds (count: {})",
+                tensors.len()
+            )
+        })?;
+        let offset = *offsets.get(index).ok_or_else(|| {
+            format!(
+                "Tensor offset index {index} out of bounds (count: {})",
+                offsets.len()
+            )
+        })?;
+        Ok((info, offset))
+    }
+
+    fn mapped_slice<'a>(
+        mmap: &'a Mmap,
+        info: &TensorInfo,
+        offset: u64,
+    ) -> Result<&'a [u8], String> {
+        let start = usize::try_from(offset)
+            .map_err(|_| format!("Offset overflow for tensor '{}'", info.name))?;
+        let end = start
+            .checked_add(info.byte_len)
+            .ok_or_else(|| format!("Offset overflow for tensor '{}'", info.name))?;
+        mmap.get(start..end)
+            .ok_or_else(|| format!("Out-of-bounds offsets for tensor '{}'", info.name))
+    }
+
+    /// Pass the raw bytes of `tensors[index]` to `f`.
+    ///
+    /// For the memory-mapped backend, this borrows directly from the mapped pages
+    /// without allocating or copying a `Vec<u8>`. For the streaming file backend,
+    /// this reads the tensor payload into a temporary buffer for the call.
+    pub fn with_tensor_bytes<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&TensorInfo, &[u8]) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let (info, offset) = Self::tensor_location(&self.tensors, &self.offsets, index)?;
+        match &mut self.backend {
+            ReaderBackend::File(file) => {
+                let mut raw = vec![0u8; info.byte_len];
+                file.seek(SeekFrom::Start(offset))
+                    .and_then(|_| file.read_exact(&mut raw))
+                    .map_err(|e| format!("Failed to read {}: {e}", self.path.display()))?;
+                f(info, &raw)
+            }
+            ReaderBackend::Mmap(mmap) => {
+                let raw = Self::mapped_slice(mmap, info, offset)?;
+                f(info, raw)
+            }
+        }
+    }
+
+    /// Size of this `.safetensors` file on disk.
+    pub(crate) fn size_bytes(&self) -> Result<u64, String> {
+        match &self.backend {
+            ReaderBackend::File(file) => file
+                .metadata()
+                .map(|m| m.len())
+                .map_err(|e| format!("Cannot read size of {}: {e}", self.path.display())),
+            ReaderBackend::Mmap(mmap) => Ok(mmap.len() as u64),
+        }
+    }
+
+    /// Read the data of `tensors[index]` into an owned [`TensorData`].
     pub fn read(&mut self, index: usize) -> Result<TensorData, String> {
-        let info = &self.tensors[index];
-        let mut raw = vec![0u8; info.byte_len];
-        self.file
-            .seek(SeekFrom::Start(self.offsets[index]))
-            .and_then(|_| self.file.read_exact(&mut raw))
-            .map_err(|e| format!("Failed to read {}: {e}", self.path.display()))?;
+        let (info, offset) = Self::tensor_location(&self.tensors, &self.offsets, index)?;
+        let raw = match &mut self.backend {
+            ReaderBackend::File(file) => {
+                let mut buf = vec![0u8; info.byte_len];
+                file.seek(SeekFrom::Start(offset))
+                    .and_then(|_| file.read_exact(&mut buf))
+                    .map_err(|e| format!("Failed to read {}: {e}", self.path.display()))?;
+                buf
+            }
+            ReaderBackend::Mmap(mmap) => Self::mapped_slice(mmap, info, offset)?.to_vec(),
+        };
         Ok(TensorData {
             name: info.name.clone(),
             dtype: info.dtype.clone(),
@@ -297,8 +459,30 @@ pub struct CheckpointReader {
 
 impl CheckpointReader {
     /// Open a `.safetensors` file, a `*.index.json` shard index, or a directory
-    /// that contains `model.safetensors.index.json`.
+    /// that contains `model.safetensors.index.json` using streaming file I/O.
     pub fn open(path: &Path) -> Result<Self, String> {
+        // SAFETY: `mmap` is `false`, so no file-backed memory mapping is created.
+        unsafe { Self::open_with_mode(path, false) }
+    }
+
+    /// Open a `.safetensors` file, a `*.index.json` shard index, or a directory
+    /// that contains `model.safetensors.index.json` using read-only memory mapping.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the underlying `.safetensors` file (or every shard
+    /// referenced by the index) is not modified or truncated by any process for the
+    /// lifetime of the returned [`CheckpointReader`]. See [`SafetensorsReader::open_mmap`].
+    pub unsafe fn open_mmap(path: &Path) -> Result<Self, String> {
+        // SAFETY: Caller upholds the `CheckpointReader::open_mmap` contract for all shards.
+        unsafe { Self::open_with_mode(path, true) }
+    }
+
+    /// # Safety
+    ///
+    /// When `mmap` is `true`, the caller must uphold [`SafetensorsReader::open_mmap`]
+    /// for the file or every shard referenced by the index.
+    unsafe fn open_with_mode(path: &Path, mmap: bool) -> Result<Self, String> {
         let path = if path.is_dir() {
             let index = path.join(INDEX_FILE_NAME);
             if !index.is_file() {
@@ -312,9 +496,13 @@ impl CheckpointReader {
             path.to_path_buf()
         };
         if path.to_string_lossy().ends_with(".index.json") {
-            return Self::open_sharded(path);
+            return unsafe { Self::open_sharded(path, mmap) };
         }
-        let reader = SafetensorsReader::open(&path)?;
+        let reader = if mmap {
+            unsafe { SafetensorsReader::open_mmap(&path)? }
+        } else {
+            SafetensorsReader::open(&path)?
+        };
         Ok(Self {
             path,
             tensors: reader.tensors.clone(),
@@ -324,7 +512,11 @@ impl CheckpointReader {
         })
     }
 
-    fn open_sharded(path: PathBuf) -> Result<Self, String> {
+    /// # Safety
+    ///
+    /// When `mmap` is `true`, the caller must uphold [`SafetensorsReader::open_mmap`]
+    /// for every shard referenced by the index.
+    unsafe fn open_sharded(path: PathBuf, mmap: bool) -> Result<Self, String> {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
         let index: ShardIndex = serde_json::from_str(&text)
@@ -349,8 +541,13 @@ impl CheckpointReader {
                     path.display()
                 ));
             }
-            let shard = SafetensorsReader::open(&path.with_file_name(file))
-                .map_err(|e| format!("Shard '{file}': {e}"))?;
+            let shard_path = path.with_file_name(file);
+            let shard = if mmap {
+                unsafe { SafetensorsReader::open_mmap(&shard_path) }
+            } else {
+                SafetensorsReader::open(&shard_path)
+            }
+            .map_err(|e| format!("Shard '{file}': {e}"))?;
             // Both lists are in name order.
             let mut listed = names.into_iter().peekable();
             for (position, info) in shard.tensors.iter().enumerate() {
@@ -392,21 +589,42 @@ impl CheckpointReader {
 
     /// Size of the weight files on disk, summed over all shards.
     pub fn size_bytes(&self) -> Result<u64, String> {
+        self.shards.iter().map(SafetensorsReader::size_bytes).sum()
+    }
+
+    /// Pass the raw bytes of `tensors[index]` to `f`.
+    ///
+    /// For memory-mapped checkpoints, this borrows directly from the mapped pages
+    /// without allocating or copying a `Vec<u8>`.
+    pub fn with_tensor_bytes<R>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&TensorInfo, &[u8]) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let &(shard, position) = self.locations.get(index).ok_or_else(|| {
+            format!(
+                "Tensor index {index} out of bounds (count: {})",
+                self.locations.len()
+            )
+        })?;
         self.shards
-            .iter()
-            .map(|shard| {
-                let metadata = shard.file.metadata();
-                metadata
-                    .map(|m| m.len())
-                    .map_err(|e| format!("Cannot read size of {}: {e}", shard.path.display()))
-            })
-            .sum()
+            .get_mut(shard)
+            .ok_or_else(|| format!("Shard index {shard} out of bounds"))?
+            .with_tensor_bytes(position, f)
     }
 
     /// Read the data of `tensors[index]`.
     pub fn read(&mut self, index: usize) -> Result<TensorData, String> {
-        let (shard, position) = self.locations[index];
-        self.shards[shard].read(position)
+        let &(shard, position) = self.locations.get(index).ok_or_else(|| {
+            format!(
+                "Tensor index {index} out of bounds (count: {})",
+                self.locations.len()
+            )
+        })?;
+        self.shards
+            .get_mut(shard)
+            .ok_or_else(|| format!("Shard index {shard} out of bounds"))?
+            .read(position)
     }
 }
 
@@ -449,6 +667,35 @@ impl SafetensorsWriter {
         tensors: &[TensorInfo],
         metadata: Option<BTreeMap<String, String>>,
     ) -> Result<Self, String> {
+        let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
+        let file = File::create(path).map_err(fail)?;
+        Self::create_with_file(file, path, tensors, metadata)
+    }
+
+    /// Atomically create a new `.safetensors` file, failing if `path` already exists.
+    ///
+    /// Uses `OpenOptions::create_new(true)` so existing files (including hard links and
+    /// symlinks) cannot be truncated or overwritten via check-then-open races.
+    pub(crate) fn create_new(
+        path: &Path,
+        tensors: &[TensorInfo],
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> Result<Self, String> {
+        let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(fail)?;
+        Self::create_with_file(file, path, tensors, metadata)
+    }
+
+    fn create_with_file(
+        file: File,
+        path: &Path,
+        tensors: &[TensorInfo],
+        metadata: Option<BTreeMap<String, String>>,
+    ) -> Result<Self, String> {
         let mut header_map: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         if let Some(meta) = metadata {
             header_map.insert(
@@ -464,7 +711,7 @@ impl SafetensorsWriter {
             let entry = TensorHeaderEntry {
                 dtype: t.dtype.as_str().to_string(),
                 shape: t.shape.clone(),
-                data_offsets: [start, end],
+                data_offsets: [start as u64, end as u64],
             };
             header_map.insert(
                 t.name.clone(),
@@ -478,7 +725,7 @@ impl SafetensorsWriter {
         header_bytes.extend(std::iter::repeat(b' ').take(pad));
 
         let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
-        let mut out = BufWriter::new(File::create(path).map_err(fail)?);
+        let mut out = BufWriter::new(file);
         out.write_all(&(header_bytes.len() as u64).to_le_bytes())
             .and_then(|_| out.write_all(&header_bytes))
             .map_err(fail)?;
@@ -531,4 +778,34 @@ pub fn write_safetensors(
         writer.push(&t.raw)?;
     }
     writer.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SafetensorsWriter, TensorInfo};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_writer_create_new_refuses_existing_file_and_hard_link() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("crushml_create_new_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let original = dir.join("model.safetensors");
+        let hardlink = dir.join("model_link.safetensors");
+        fs::write(&original, b"keep-me").unwrap();
+        fs::hard_link(&original, &hardlink).unwrap();
+
+        let infos: Vec<TensorInfo> = Vec::new();
+        assert!(SafetensorsWriter::create_new(&original, &infos, None).is_err());
+        assert!(SafetensorsWriter::create_new(&hardlink, &infos, None).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"keep-me");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

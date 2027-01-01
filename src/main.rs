@@ -6,7 +6,9 @@ use std::process;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use crushml::diff::diff_checkpoints;
-use crushml::engine::{format_bytes_kb, format_params, run_crush, run_gguf_export, CrushConfig};
+use crushml::engine::{
+    format_bytes_kb, format_params, run_crush, run_crush_mmap, run_gguf_export, CrushConfig,
+};
 use crushml::server::serve_dashboard;
 
 #[derive(Parser)]
@@ -67,6 +69,9 @@ enum Commands {
         /// Set Rayon worker threads for the SafeTensors sweep (at least 1).
         #[arg(short = 'j', long)]
         threads: Option<usize>,
+        /// Use memory-mapped I/O (`memmap2`) when reading a .safetensors file or sharded checkpoint.
+        #[arg(long)]
+        mmap: bool,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -153,10 +158,15 @@ fn main() {
             max_drop,
             demo,
             threads,
+            mmap,
             json,
             ui,
             port,
         } => {
+            if demo && mmap {
+                eprintln!("Error: --mmap cannot be used with --demo");
+                process::exit(2);
+            }
             if !demo && model_path.is_none() {
                 eprintln!("Error: provide a .safetensors path or pass --demo");
                 process::exit(2);
@@ -192,6 +202,11 @@ fn main() {
                     process::exit(2);
                 }
 
+                if mmap {
+                    eprintln!("Error: --mmap is only supported for the safetensors sweep");
+                    process::exit(2);
+                }
+
                 let result = match run_gguf_export(&cfg) {
                     Ok(result) => result,
                     Err(error) => {
@@ -215,13 +230,26 @@ fn main() {
                 return;
             }
 
+            let run_sweep = || {
+                if mmap {
+                    // SAFETY: The CLI cannot enforce OS-level immutability of arbitrary
+                    // user-supplied paths across platforms. Passing `--mmap` explicitly
+                    // accepts the documented contract that the input file (or every shard
+                    // referenced by a sharded index) will not be modified or truncated
+                    // externally while `crushml` runs; use the default streaming reader
+                    // otherwise.
+                    unsafe { run_crush_mmap(&cfg) }
+                } else {
+                    run_crush(&cfg)
+                }
+            };
             let result = match threads {
                 Some(count) => rayon::ThreadPoolBuilder::new()
                     .num_threads(count)
                     .build()
                     .map_err(|e| format!("Cannot create Rayon thread pool: {e}"))
-                    .and_then(|pool| pool.install(|| run_crush(&cfg))),
-                None => run_crush(&cfg),
+                    .and_then(|pool| pool.install(run_sweep)),
+                None => run_sweep(),
             };
             let res = match result {
                 Ok(r) => r,
