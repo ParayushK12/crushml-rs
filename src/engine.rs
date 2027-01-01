@@ -318,14 +318,23 @@ fn argmax(logits: &[f32]) -> usize {
 }
 
 fn round2(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
     (v * 100.0).round() / 100.0
 }
 
 fn round4(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
     (v * 10_000.0).round() / 10_000.0
 }
 
 fn round6(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
     (v * 1_000_000.0).round() / 1_000_000.0
 }
 
