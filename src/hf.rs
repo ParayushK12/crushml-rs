@@ -314,20 +314,16 @@ fn describe_io_error(action: &str, path: &Path, err: &std::io::Error) -> String 
     }
 }
 
-#[cfg(feature = "hf")]
+#[cfg(all(feature = "hf", windows))]
 fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    use std::os::windows::fs::MetadataExt;
+
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(all(feature = "hf", not(windows)))]
+fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
 }
 
 /// Validate a `.safetensors` file with an independent header-size cap before
