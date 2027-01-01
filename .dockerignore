@@ -1,0 +1,10 @@
+target/
+.crushml/
+.git/
+.github/
+contributors/
+docs/
+examples/
+tests/
+*.md
+Cargo.lock

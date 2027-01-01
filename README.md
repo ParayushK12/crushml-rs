@@ -47,6 +47,12 @@ cd crushml-rs
 cargo install --path .
 ```
 
+Or run via Docker:
+
+```bash
+docker run --rm -v "$PWD:/data" ghcr.io/yashmehla/crushml-rs:latest run --demo --json
+```
+
 ---
 
 ## Real-World Benchmark (`sentence-transformers/all-MiniLM-L6-v2`)
