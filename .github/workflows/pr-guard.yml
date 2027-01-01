@@ -53,11 +53,29 @@ jobs:
             }
 
             if (issueNumbers.size === 0) {
-              core.info("No linked issue found in PR title/body; skipping assignment guard.");
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body:
+                  `Closing this PR automatically: no linked issue was found in the PR title or description.\n\n` +
+                  `Please link your assigned issue (for example, \`Closes #<issue-number>\`, or \`Ref #51\` for the onboarding task) before opening a PR.`,
+              });
+              await github.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: pr.number,
+                state: "closed",
+              });
               return;
             }
 
             for (const issueNumber of issueNumbers) {
+              if (issueNumber === 51) {
+                core.info("Issue #51 is the open onboarding task; skipping assignment check.");
+                continue;
+              }
+
               let issue;
               try {
                 issue = (
@@ -75,42 +93,34 @@ jobs:
               if (issue.pull_request) continue;
 
               const assignees = (issue.assignees || []).map((a) => a.login.toLowerCase());
-              const issueAuthor = issue.user?.login || "";
-              const issueAuthorLower = issueAuthor.toLowerCase();
-              const claimedByAuthor = /-\s*\[[xX]\]\s*I want to submit a PR for this issue/i.test(
-                issue.body || ""
-              );
 
-              if (assignees.length > 0) {
-                if (!assignees.includes(prUserLower)) {
-                  const assignedList = (issue.assignees || []).map((a) => `@${a.login}`).join(", ");
-                  await github.rest.issues.createComment({
-                    owner,
-                    repo,
-                    issue_number: pr.number,
-                    body:
-                      `Closing this PR automatically: issue #${issueNumber} is currently assigned to ${assignedList}, not @${prUser}.\n\n` +
-                      `Please ask a maintainer/mentor/admin to assign the issue to you before submitting a PR.`,
-                  });
-                  await github.rest.pulls.update({
-                    owner,
-                    repo,
-                    pull_number: pr.number,
-                    state: "closed",
-                  });
-                  return;
-                }
-                continue;
-              }
-
-              if (claimedByAuthor && prUserLower !== issueAuthorLower) {
+              if (assignees.length === 0) {
                 await github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number: pr.number,
                   body:
-                    `Closing this PR automatically: issue #${issueNumber} was claimed by its author (@${issueAuthor}) via \`I want to submit a PR for this issue\` and is not assigned to @${prUser}.\n\n` +
-                    `Only the issue author (@${issueAuthor}) or someone explicitly assigned by a maintainer/mentor/admin may open a PR for this issue.`,
+                    `Closing this PR automatically: issue #${issueNumber} is not assigned to @${prUser} (it is currently unassigned).\n\n` +
+                    `Please comment \`/assign\` with a brief implementation plan on #${issueNumber} first before submitting a PR.`,
+                });
+                await github.rest.pulls.update({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  state: "closed",
+                });
+                return;
+              }
+
+              if (!assignees.includes(prUserLower)) {
+                const assignedList = (issue.assignees || []).map((a) => `@${a.login}`).join(", ");
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  body:
+                    `Closing this PR automatically: issue #${issueNumber} is currently assigned to ${assignedList}, not @${prUser}.\n\n` +
+                    `Please pick an unassigned issue and comment \`/assign\` with a brief implementation plan before submitting a PR.`,
                 });
                 await github.rest.pulls.update({
                   owner,
