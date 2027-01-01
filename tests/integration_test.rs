@@ -770,3 +770,166 @@ fn test_non_demo_references_original_model_without_rewriting_fp32() {
         );
     }
 }
+
+#[test]
+fn test_gguf_cli_demo_exports_both_formats() {
+    let directory = TempDir::new("gguf_cli");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_crushml"))
+        .args(["run", "--demo", "--format", "gguf", "--json", "--output"])
+        .arg(directory.path())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{:?}", output.stderr);
+
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(result["tensor_count"].as_u64(), Some(6));
+
+    let artifacts = result["artifacts"].as_array().unwrap();
+    assert_eq!(artifacts.len(), 2);
+
+    for (artifact, expected) in artifacts.iter().zip(["Q4_0", "Q8_0"]) {
+        assert_eq!(artifact["quantization"].as_str(), Some(expected));
+
+        let path = Path::new(artifact["path"].as_str().unwrap());
+        let bytes = fs::read(path).unwrap();
+
+        assert_eq!(&bytes[..4], b"GGUF");
+        assert_eq!(artifact["size_bytes"].as_u64(), Some(bytes.len() as u64));
+    }
+}
+
+#[test]
+fn test_cli_defaults_to_safetensors() {
+    let directory = TempDir::new("default_cli");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_crushml"))
+        .args(["run", "--demo", "--json", "--output"])
+        .arg(directory.path())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(result["backend"].as_str(), Some("rust-safetensors"));
+    assert_eq!(result["variants"].as_array().unwrap().len(), 5);
+
+    for variant in result["variants"].as_array().unwrap() {
+        let path = variant["artifact"].as_str().unwrap();
+        assert!(path.ends_with(".safetensors"));
+        assert!(Path::new(path).exists());
+    }
+}
+
+#[test]
+fn test_gguf_cli_rejects_unsupported_options() {
+    let directory = TempDir::new("gguf_invalid");
+
+    for extra in [
+        vec!["--ui"],
+        vec!["--max-drop", "0.1"],
+        vec!["--format", "invalid"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_crushml"))
+            .args(["run", "--demo", "--format", "gguf", "--output"])
+            .arg(directory.path())
+            .args(extra)
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success());
+    }
+}
+
+#[test]
+fn test_gguf_export_from_safetensors_file() {
+    let directory = TempDir::new("gguf_input");
+    let input = directory.path().join("input.safetensors");
+
+    let tensor = TensorData::from_f32("weight", vec![2, 32], &[0.5; 64]);
+
+    write_safetensors(&input, &[tensor], None).unwrap();
+
+    let result = crushml::engine::run_gguf_export(&CrushConfig {
+        model_path: Some(input),
+        output_dir: directory.path().join("output"),
+        ..Default::default()
+    })
+    .unwrap();
+
+    assert_eq!(result.tensor_count, 1);
+    assert_eq!(result.artifacts.len(), 2);
+
+    for artifact in result.artifacts {
+        let bytes = fs::read(artifact.path).unwrap();
+        assert_eq!(&bytes[..4], b"GGUF");
+        assert_eq!(bytes.len() as u64, artifact.size_bytes);
+    }
+}
+
+#[test]
+fn test_gguf_export_reader_roundtrip() {
+    use crushml::gguf::{write_gguf, GgufQuantization};
+    use crushml::gguf_reader::{read_gguf, GgufType};
+
+    let dir = TempDir::new("gguf_readback");
+
+    let weights: Vec<f32> = (0..64).map(|i| (i as f32 - 32.0) / 8.0).collect();
+
+    let ids: [i64; 3] = [0, -1, 9007199254740993];
+    let raw_ids: Vec<u8> = ids.iter().flat_map(|v| v.to_le_bytes()).collect();
+
+    let tensors = vec![
+        TensorData::from_f32("weight", vec![2, 32], &weights),
+        TensorData::from_f32("bias", vec![3], &[1.0, -2.0, 3.0]),
+        TensorData {
+            name: "position_ids".into(),
+            dtype: DType::I64,
+            shape: vec![3],
+            raw: raw_ids.clone(),
+        },
+    ];
+
+    for (name, quantization, tolerance) in [
+        ("q4", GgufQuantization::Q4_0, 0.5_f32),
+        ("q8", GgufQuantization::Q8_0, 0.04_f32),
+    ] {
+        let path = dir.path().join(format!("{name}.gguf"));
+        write_gguf(&path, &tensors, quantization).unwrap();
+
+        let file = read_gguf(&path).unwrap();
+
+        assert_eq!(file.tensors.len(), 3);
+
+        let weight = file.tensor("weight").unwrap();
+        assert_eq!(weight.shape, vec![2, 32]);
+
+        match name {
+            "q4" => assert!(matches!(&weight.dtype, GgufType::Q4_0)),
+            _ => assert!(matches!(&weight.dtype, GgufType::Q8_0)),
+        }
+
+        let decoded = weight.to_f32().unwrap();
+        assert_eq!(decoded.len(), weights.len());
+
+        let error = decoded
+            .iter()
+            .zip(&weights)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+
+        println!("{name}: maximum absolute error = {error}");
+        assert!(error <= tolerance);
+
+        let bias = file.tensor("bias").unwrap();
+        assert_eq!(bias.to_f32().unwrap(), vec![1.0, -2.0, 3.0]);
+
+        let position_ids = file.tensor("position_ids").unwrap();
+        assert!(matches!(&position_ids.dtype, GgufType::Plain(DType::I64)));
+        assert_eq!(position_ids.raw, raw_ids);
+    }
+}
