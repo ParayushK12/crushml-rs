@@ -7,7 +7,7 @@ Thank you for considering contributing to **crushml**!
 This repository participates in **Social Winter of Code (`SWoC27`)**.  
 To ensure your contributions count toward points:
 
-- Pick an open issue labeled **`SWoC27`** along with its difficulty (**`Easy`**, **`Medium`**, or **`Hard`**), and comment on the issue before starting.
+- Pick an unassigned open issue labeled **`SWoC27`** along with its difficulty (**`Easy`**, **`Medium`**, or **`Hard`**), and comment `/assign` along with a brief implementation plan (which files you will update, your approach, and how you will test it) to get auto-assigned.
 - **One active issue at a time:** Contributors may hold only one assigned issue at a time; once that PR is merged, you are welcome to claim another.
 - Every merged PR must carry **`SWoC27`** and one difficulty label (**`Easy`**, **`Medium`**, or **`Hard`**) applied by a maintainer.
 
@@ -17,7 +17,7 @@ To ensure your contributions count toward points:
 
 1. Search [open issues](https://github.com/yashmehla/crushml-rs/issues) and [ROADMAP.md](ROADMAP.md) first to avoid duplicates.
 2. Use the [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) or [Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml) template and provide clear reproduction steps or context.
-3. If you plan to work on the issue yourself, check **`I want to submit a PR for this issue`** at the bottom of the form so it is reserved for you unless assigned otherwise by a maintainer.
+3. If you plan to work on the issue yourself, check **`I want to submit a PR for this issue`** at the bottom of the form and comment `/assign` with a brief implementation plan after opening it so it is assigned to you.
 
 ## Local Setup
 
@@ -42,6 +42,6 @@ cargo run -- run --demo --output /tmp/crushml-rs-smoke
 
 When opening a PR, complete [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md):
 
-1. Reference the linked issue (`Closes #<issue-number>`) and summarize what changed and why.
+1. Reference your assigned issue (`Closes #<issue-number>`, or `Ref #51` for the onboarding task) and summarize what changed and why. Unassigned PRs (other than `#51`) are closed automatically.
 2. Confirm `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` pass cleanly.
 3. Add unit or integration tests in `tests/` for new functionality.
