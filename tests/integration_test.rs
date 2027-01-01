@@ -9,8 +9,8 @@ use crushml::quantize::{
     quantize_fp16_bytes, quantize_int4_packed, quantize_int8_symmetric,
 };
 use crushml::safetensors::{
-    read_safetensors, read_safetensors_with_metadata, write_safetensors, DType, SafetensorsReader,
-    TensorData,
+    read_safetensors, read_safetensors_with_metadata, write_safetensors, CheckpointReader, DType,
+    SafetensorsReader, TensorData,
 };
 
 struct TempDir(PathBuf);
@@ -1860,4 +1860,92 @@ fn test_back_to_back_runs_create_distinct_output_dirs_without_overwriting_input(
     assert!(Path::new(&r1.results_path).is_file());
     assert!(Path::new(&r2.results_path).is_file());
     assert_eq!(fs::read(&input_path).unwrap(), original_bytes);
+}
+
+#[test]
+fn test_sharded_checkpoint_mmap_matches_streaming() {
+    let dir = TempDir::new("crushml_sharded_mmap");
+    let shards = two_shards();
+    let checkpoint = write_sharded(dir.path(), &shards);
+
+    let mut stream = CheckpointReader::open(&checkpoint).unwrap();
+    // SAFETY: Private temp shard files are not modified until both readers are dropped.
+    let mut mapped = unsafe { CheckpointReader::open_mmap(&checkpoint).unwrap() };
+
+    assert_eq!(stream.tensors.len(), mapped.tensors.len());
+    assert_eq!(stream.size_bytes().unwrap(), mapped.size_bytes().unwrap());
+    for (a, b) in stream.tensors.iter().zip(&mapped.tensors) {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.dtype, b.dtype);
+        assert_eq!(a.shape, b.shape);
+        assert_eq!(a.byte_len, b.byte_len);
+    }
+
+    for idx in 0..stream.tensors.len() {
+        let a = stream.read(idx).unwrap();
+        let b = mapped.read(idx).unwrap();
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.dtype, b.dtype);
+        assert_eq!(a.shape, b.shape);
+        assert_eq!(a.raw, b.raw);
+
+        let a_slice = stream
+            .with_tensor_bytes(idx, |info, bytes| Ok((info.name.clone(), bytes.to_vec())))
+            .unwrap();
+        let b_slice = mapped
+            .with_tensor_bytes(idx, |info, bytes| Ok((info.name.clone(), bytes.to_vec())))
+            .unwrap();
+        assert_eq!(a_slice, b_slice);
+        assert_eq!(a_slice.1, a.raw);
+    }
+
+    assert!(stream.read(stream.tensors.len()).is_err());
+    assert!(mapped.read(mapped.tensors.len()).is_err());
+    drop(mapped);
+    drop(stream);
+
+    let stream_res = run_crush(&CrushConfig {
+        model_path: Some(checkpoint.clone()),
+        output_dir: dir.path().join("out_stream"),
+        ..Default::default()
+    })
+    .unwrap();
+    // SAFETY: Private temp shard files are not modified during this call.
+    let mmap_res = unsafe {
+        run_crush_mmap(&CrushConfig {
+            model_path: Some(checkpoint.clone()),
+            output_dir: dir.path().join("out_mmap"),
+            ..Default::default()
+        })
+    }
+    .unwrap();
+
+    assert_eq!(stream_res.tensor_count, mmap_res.tensor_count);
+    assert_eq!(stream_res.total_params, mmap_res.total_params);
+    assert_eq!(stream_res.baseline_size_kb, mmap_res.baseline_size_kb);
+    assert_eq!(stream_res.recommended_variant, mmap_res.recommended_variant);
+    assert_eq!(stream_res.compression_ratio, mmap_res.compression_ratio);
+
+    for (va, vb) in stream_res.variants.iter().zip(&mmap_res.variants) {
+        assert_eq!(va.variant, vb.variant);
+        assert_eq!(va.size_kb, vb.size_kb);
+        assert_eq!(va.cosine_sim, vb.cosine_sim);
+        assert_eq!(va.max_abs_diff, vb.max_abs_diff);
+        if va.variant != "fp32_baseline" {
+            assert_eq!(
+                fs::read(&va.artifact).unwrap(),
+                fs::read(&vb.artifact).unwrap(),
+                "{} artifact differed between streaming and mmap on sharded checkpoint",
+                va.variant
+            );
+        }
+    }
+
+    let best = read_safetensors(Path::new(&mmap_res.best_artifact_path)).unwrap();
+    assert!(best
+        .iter()
+        .any(|t| t.name == "embeddings.position_ids" && t.dtype == DType::I64));
+
+    // Confirm mapped shard handles were released (Windows file locking).
+    assert!(fs::remove_dir_all(&checkpoint).is_ok());
 }
