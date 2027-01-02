@@ -924,13 +924,9 @@ fn test_diff_marks_incomparable_tensors_and_keeps_comparing() {
 
 #[test]
 fn test_diff_distinguishes_undefined_metrics_from_zero() {
-    let mut partial = TensorData::from_f32("partial", vec![1], &[1.0]);
-    partial.raw.push(0);
     let tensors = [
         TensorData::from_f32("empty", vec![0], &[]),
         TensorData::from_f32("nan", vec![1], &[f32::NAN]),
-        partial,
-        TensorData::from_f32("short", vec![2], &[1.0]),
         TensorData::from_f32("zero", vec![1], &[0.0]),
     ];
     let output = run_diff(&tensors, &tensors, true);
@@ -940,10 +936,31 @@ fn test_diff_distinguishes_undefined_metrics_from_zero() {
         assert!(row["cosine_similarity"].is_null());
         assert!(row["reason"].is_string());
     }
-    for row in &rows[..4] {
+    for row in &rows[..2] {
         assert!(row["max_abs_diff"].is_null());
     }
-    assert_eq!(rows[4]["max_abs_diff"], 0.0);
+    assert_eq!(rows[2]["max_abs_diff"], 0.0);
+
+    let mut partial = TensorData::from_f32("partial", vec![1], &[1.0]);
+    partial.raw.push(0);
+    let short = TensorData::from_f32("short", vec![2], &[1.0]);
+    let dir = TempDir::new("crushml_diff_bad_len");
+    for (name, bad) in [("partial", partial), ("short", short)] {
+        let path = dir.path().join(format!("{name}.safetensors"));
+        write_safetensors(&path, &[bad], None).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_crushml"))
+            .arg("diff")
+            .arg(&path)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "expected failure for {name}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Shape byte count mismatch"),
+            "unexpected stderr for {name}: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -2922,4 +2939,93 @@ fn bundle_regenerates_snippets_from_a_saved_report() {
             .unwrap();
         assert!(snippet.contains(stem));
     }
+}
+
+fn write_raw_safetensors(path: &Path, header_json: &str, payload: &[u8]) {
+    let header = header_json.as_bytes();
+    let mut bytes = Vec::with_capacity(8 + header.len() + payload.len());
+    bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(payload);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn test_safetensors_rejects_mismatched_shape_bytes_and_overflow() {
+    let dir = TempDir::new("crushml_bad_shapes");
+    let mismatch = dir.path().join("mismatch.safetensors");
+    write_raw_safetensors(
+        &mismatch,
+        r#"{"w":{"dtype":"F32","shape":[2,2],"data_offsets":[0,8]}}"#,
+        &[0u8; 8],
+    );
+    let stream_err = SafetensorsReader::open(&mismatch).err().unwrap();
+    // SAFETY: Private test file is not modified while opening the mmap.
+    let mmap_err = unsafe { SafetensorsReader::open_mmap(&mismatch) }
+        .err()
+        .unwrap();
+    assert_eq!(stream_err, mmap_err);
+    assert!(stream_err.contains("Shape byte count mismatch"));
+    assert!(stream_err.contains("expects 16 bytes"));
+    assert!(stream_err.contains("got 8 bytes"));
+
+    let overflow = dir.path().join("overflow.safetensors");
+    let overflow_header = format!(
+        r#"{{"w":{{"dtype":"F32","shape":[{},2],"data_offsets":[0,8]}}}}"#,
+        usize::MAX
+    );
+    write_raw_safetensors(&overflow, &overflow_header, &[0u8; 8]);
+    let stream_err = SafetensorsReader::open(&overflow).err().unwrap();
+    // SAFETY: Private test file is not modified while opening the mmap.
+    let mmap_err = unsafe { SafetensorsReader::open_mmap(&overflow) }
+        .err()
+        .unwrap();
+    assert_eq!(stream_err, mmap_err);
+    assert!(stream_err.contains("overflow"));
+}
+
+#[test]
+fn test_safetensors_rejects_overlapping_offsets_and_allows_adjacent_empty() {
+    let dir = TempDir::new("crushml_overlaps");
+    let cases = [
+        (
+            "partial.safetensors",
+            r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"b":{"dtype":"F32","shape":[2],"data_offsets":[4,12]}}"#,
+        ),
+        (
+            "identical.safetensors",
+            r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"b":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#,
+        ),
+        (
+            "nested.safetensors",
+            r#"{"a":{"dtype":"F32","shape":[4],"data_offsets":[0,16]},"b":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}}"#,
+        ),
+    ];
+
+    for (name, header) in cases {
+        let path = dir.path().join(name);
+        write_raw_safetensors(&path, header, &[0u8; 16]);
+        let stream_err = SafetensorsReader::open(&path).err().unwrap();
+        // SAFETY: Private test file is not modified while opening the mmap.
+        let mmap_err = unsafe { SafetensorsReader::open_mmap(&path) }
+            .err()
+            .unwrap();
+        assert_eq!(stream_err, mmap_err, "mismatch on {name}");
+        assert!(
+            stream_err.contains("Overlapping data_offsets"),
+            "unexpected error on {name}: {stream_err}"
+        );
+    }
+
+    let valid = dir.path().join("adjacent_and_empty.safetensors");
+    write_raw_safetensors(
+        &valid,
+        r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"empty":{"dtype":"F32","shape":[0,4],"data_offsets":[8,8]},"scalar":{"dtype":"F32","shape":[],"data_offsets":[8,12]}}"#,
+        &[0u8; 12],
+    );
+    let stream = SafetensorsReader::open(&valid).unwrap();
+    // SAFETY: Private test file is not modified while opening the mmap.
+    let mmap = unsafe { SafetensorsReader::open_mmap(&valid) }.unwrap();
+    assert_eq!(stream.tensors.len(), 3);
+    assert_eq!(mmap.tensors.len(), 3);
 }
