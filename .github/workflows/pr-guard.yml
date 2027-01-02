@@ -141,7 +141,7 @@ jobs:
             }
 
             const labelsToCopy = new Set();
-            const allowedLabels = new Set(["SWoC27", "Easy", "Medium", "Hard"]);
+            const allowedLabels = new Set(["SWoC27", "Easy", "Medium", "Hard", "needs-maintainer-review"]);
 
             for (const issueNumber of issueNumbers) {
               if (issueNumber === 51) {
