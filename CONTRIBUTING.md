@@ -18,7 +18,7 @@ To ensure your contributions count toward points:
 
 1. Search [open issues](https://github.com/yashmehla/crushml-rs/issues) and [ROADMAP.md](ROADMAP.md) first to avoid duplicates.
 2. Use the [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) or [Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml) template and provide clear reproduction steps or context.
-3. New feature requests must be triaged and labeled by a maintainer (`SWoC27`, `help wanted`, or `good first issue`) before they can be assigned with `/assign`. Please check `ROADMAP.md` and pick from existing labeled issues when possible.
+3. If you plan to work on the issue yourself, check **`I want to submit a PR for this issue`** at the bottom of the form and comment `/assign` with a brief implementation plan after opening it so it is assigned to you.
 
 ## Local Setup
 
