@@ -84,8 +84,12 @@ jobs:
               )
               .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
 
+            const prCreatedMs = new Date(pr.created_at).getTime();
             const prRank = userRecentPrs.findIndex((p) => p.number === pr.number);
-            if (prRank >= DAILY_PR_LIMIT || (prRank === -1 && userRecentPrs.length >= DAILY_PR_LIMIT)) {
+            if (
+              prCreatedMs >= cutoffMs &&
+              (prRank >= DAILY_PR_LIMIT || (prRank === -1 && userRecentPrs.length >= DAILY_PR_LIMIT))
+            ) {
               await github.rest.issues.createComment({
                 owner,
                 repo,
