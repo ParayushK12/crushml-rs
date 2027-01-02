@@ -64,6 +64,45 @@ jobs:
               core.info(`Permission lookup note for @${prUser}: ${err.message}`);
             }
 
+            // Enforce max 5 PRs per contributor per rolling 24 hours
+            const DAILY_PR_LIMIT = 5;
+            const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+            const recentList = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: "all",
+              sort: "created",
+              direction: "desc",
+              per_page: 100,
+            });
+            const userRecentPrs = recentList.data
+              .filter(
+                (p) =>
+                  p.user &&
+                  p.user.login.toLowerCase() === prUserLower &&
+                  new Date(p.created_at).getTime() >= cutoffMs
+              )
+              .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+
+            const prRank = userRecentPrs.findIndex((p) => p.number === pr.number);
+            if (prRank >= DAILY_PR_LIMIT || (prRank === -1 && userRecentPrs.length >= DAILY_PR_LIMIT)) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body:
+                  `Closing this PR automatically: @${prUser} has reached the daily limit of ${DAILY_PR_LIMIT} PRs per 24 hours.\n\n` +
+                  `Please wait until your 24-hour window resets before opening another PR.`,
+              });
+              await github.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: pr.number,
+                state: "closed",
+              });
+              return;
+            }
+
             const text = `${pr.title || ""}\n${pr.body || ""}`;
             const issueNumbers = new Set();
 
